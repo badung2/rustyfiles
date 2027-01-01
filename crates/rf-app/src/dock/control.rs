@@ -1,6 +1,6 @@
 //! Starting and stopping the dock process from the main rustyfiles, and the dock's side of that conversation.
 //!
-//! The dock is its own process (`rustyfiles.exe --dock`), a single instance of its own group ("rustyfiles-dock": a named mutex and a
+//! The dock is its own process (`bd-explorer-rf.exe --dock`), a single instance of its own group ("rustyfiles-dock": a named mutex and a
 //! named pipe, the same plumbing the main app uses, with the settings-folder suffix so a test copy has a dock of its own). The pipe is
 //! also how it is found and told things: a one-word message per line.
 //!
@@ -83,11 +83,11 @@ fn disabled_by_environment() -> bool {
 }
 
 /// Whether this process may send the size slider's numbers to a dock: not a side process, not when `RUSTYFILES_NO_DOCK` is set, and not
-/// when `RUSTYFILES_CONFIG_DIR` is (a test copy). WHY THE LAST: the pipe's name is the same for every copy, so a test copy would resize
+/// when `BD_EXPLORER_RF_CONFIG_DIR` is (a test copy). WHY THE LAST: the pipe's name is the same for every copy, so a test copy would resize
 /// the user's own dock with a number from its own test settings, and the user's dock, reading its real file, would keep that number for
 /// a while. `sync_process` only asks the dock to read the file again, which can do no such harm.
 pub fn may_send_size() -> bool {
-    may_send_size_in(crate::background::side_process(), disabled_by_environment(), std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some_and(|d| !d.is_empty()))
+    may_send_size_in(crate::background::side_process(), disabled_by_environment(), std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_some_and(|d| !d.is_empty()))
 }
 
 fn may_send_size_in(side_process: bool, no_dock: bool, config_dir_override: bool) -> bool {
@@ -492,7 +492,7 @@ fn tell_to_stop() -> bool {
     false
 }
 
-/// Before an update or an uninstall replaces the program files: a running dock holds `rustyfiles.exe` open (it outlives the
+/// Before an update or an uninstall replaces the program files: a running dock holds `bd-explorer-rf.exe` open (it outlives the
 /// window), so it is asked to stop and given a moment to let go. The settings switch stays as it is: the new version's start brings
 /// the dock back. Blocks up to a few seconds: call it where waiting is fine (the update's restart, the uninstall hook).
 pub fn stop_for_update() {

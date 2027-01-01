@@ -501,7 +501,7 @@ impl BinWork {
     }
 
     fn try_for(ms: u32) -> Option<BinWork> {
-        let handle = unsafe { CreateMutexW(None, false, w!("Local\\rustyfiles-recycle-bin")) }.ok()?;
+        let handle = unsafe { CreateMutexW(None, false, w!("Local\\bd-explorer-rf-recycle-bin")) }.ok()?;
         let got = unsafe { WaitForSingleObject(handle, ms) };
         // (abandoned: whoever held it ended in the middle, and its work with it)
         if got == WAIT_OBJECT_0 || got == WAIT_ABANDONED {

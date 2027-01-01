@@ -21,7 +21,7 @@ mod ipc;
 pub(crate) fn log(line: &str) {
     use std::io::Write;
     let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
-    let dir = std::path::PathBuf::from(base).join("rustyfiles");
+    let dir = std::path::PathBuf::from(base).join("bd-explorer-rf");
     let path = dir.join("dialog.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 256 << 10) {
         let _ = std::fs::remove_file(&path);
@@ -1071,7 +1071,7 @@ mod com {
             for exe in ["explorer.exe", "EXPLORER.EXE", "sihost.exe", "StartMenuExperienceHost.exe", "SearchHost.exe"] {
                 assert!(is_shell(exe), "{exe}");
             }
-            for exe in ["notepad.exe", "chrome.exe", "WhatsApp.Root.exe", "rustyfiles.exe", "explorer.exe.bak", ""] {
+            for exe in ["notepad.exe", "chrome.exe", "WhatsApp.Root.exe", "bd-explorer-rf.exe", "explorer.exe.bak", ""] {
                 assert!(!is_shell(exe), "{exe}");
             }
         }

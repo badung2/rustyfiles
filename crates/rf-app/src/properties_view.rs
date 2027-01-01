@@ -2017,10 +2017,8 @@ impl PropsView {
                     section(p, t!("Açıklama")),
                     field(t!("Başlık"), &inputs[0]),
                     field(t!("Konu"), &inputs[1]),
-                    field(t!("Etiketler"), &inputs[2]),
                     field(t!("Yorumlar"), &inputs[3]),
                     field(t!("Yazarlar"), &inputs[4]),
-                    note(p, t!("Dosyanın içine yazılır; birden çok etiket ya da yazar noktalı virgülle ayrılır.")),
                 ],
             ));
         }
@@ -2183,7 +2181,7 @@ impl PropsView {
         };
         let start = self.folder_icon.clone().unwrap_or_else(|| (r"%SystemRoot%\System32\shell32.dll".to_string(), 3));
         let custom = self.folder_icon.is_some();
-        let mut cards = vec![
+        let cards = vec![
             card(
                 p,
                 vec![
@@ -2204,23 +2202,6 @@ impl PropsView {
             ),
             note(p, t!("Simge, klasöre bir desktop.ini dosyası yazılarak ayarlanır; Dosya Gezgini de aynı simgeyi gösterir.")),
         ];
-        if let Some(tags_input) = &self.folder_tags_input {
-            cards.push(card(
-                p,
-                vec![
-                    section(p, t!("Etiketler")),
-                    h_flex()
-                        .gap_3()
-                        .py_1()
-                        .items_center()
-                        .text_sm()
-                        .child(div().w(px(150.)).flex_shrink_0().text_color(p.text_secondary).child(t!("Etiketler")))
-                        .child(text_field(p, tags_input))
-                        .into_any_element(),
-                ],
-            ));
-            cards.push(note(p, t!("Etiketler, noktalı virgülle ayrılarak desktop.ini dosyasına yazılır; Dosya Gezgini de aynı etiketleri gösterir.")));
-        }
         cards
     }
 }

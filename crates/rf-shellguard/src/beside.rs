@@ -110,12 +110,12 @@ fn restore_now(sys: &mut Sys, rec: &tbmodel::HideRecord, log: &mut dyn FnMut(&st
     true
 }
 
-/// Asks `rustyfiles.exe` next to this guard to put Explorer's taskbar auto-hide back to the user's noted value (issue 4697).
+/// Asks `bd-explorer-rf.exe` next to this guard to put Explorer's taskbar auto-hide back to the user's noted value (issue 4697).
 /// Kept out of the guard itself so this crate stays free of `rf-win` and never writes the app-bar state.
 fn release_taskbar_autohide(log: &mut dyn FnMut(&str)) {
     let Ok(me) = std::env::current_exe() else { return };
     let Some(dir) = me.parent() else { return };
-    let exe = dir.join("rustyfiles.exe");
+    let exe = dir.join("bd-explorer-rf.exe");
     if !exe.is_file() {
         return;
     }

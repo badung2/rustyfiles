@@ -21,8 +21,6 @@ use crate::icons::{Category, KNOWN_EXTS, category_for_ext};
 use crate::t;
 use crate::theme::{self, Palette};
 
-/// Tags shown as dots in the strip; more would push the rest out of it.
-const TAGS_SHOWN: usize = 12;
 /// The types that are 3D models: the icons' categories do not know them, and take some for text.
 const MODEL_EXTS: &[&str] = &[
     "glb", "gltf", "fbx", "obj", "stl", "ply", "step", "stp", "iges", "igs", "brep", "dae", "3ds", "3mf", "off", "usd", "usda", "usdc", "usdz", "abc", "wrl",
@@ -294,20 +292,6 @@ impl Workspace {
         row = row.child(
             menu_chip("filter-size", L::HardDrive, t!("Boyut"), size_chosen, p, cx).on_click(cx.listener(|this, _, window, cx| this.size_menu(window, cx))),
         );
-        let tags: Vec<_> = cx.global::<crate::tags::Tags>().0.defs.iter().take(TAGS_SHOWN).cloned().collect();
-        if !tags.is_empty() {
-            row = row.child(divider(p));
-        }
-        for tag in tags {
-            let on = now.tags.contains(&tag.id);
-            let dot = div().size(px(12.)).rounded_full().bg(crate::tags::color(tag.color));
-            let id = tag.id;
-            row = row.child(
-                chip(("filter-tag", id as usize).into(), crate::i18n::td(&tag.name), on, p, cx)
-                    .child(dot)
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose(|c| c.choose_tag(id), cx))),
-            );
-        }
         let clear = (now != Choices::default()).then(|| {
             chip("filter-clear".into(), t!("Temizle"), false, p, cx)
                 .child(Icon::new(L::X).size(icon::SM).text_color(p.text_secondary))
@@ -428,7 +412,7 @@ mod tests {
         let id = tags.add("Good", 0xFF0000);
         tags.toggle(&["C:\\a\\deep\\One.wav".into()], id);
         let c = Choices { tags: vec![id], ..Default::default() };
-        let picks = c.picks(&Location::Search { root: "C:\\a".into(), query: "one".into() }, &tags);
+        let picks = c.picks(&Location::Search { root: "C:\\a".into(), query: "one".into(), kind: rf_core::SearchKind::Name }, &tags);
         let paths = picks.tagged_paths().expect("compared by path");
         assert!(paths.contains(&rf_core::navtree::norm("c:\\A\\deep\\one.wav".as_ref())));
         assert!(!paths.contains(&rf_core::navtree::norm("C:\\a\\other\\One.wav".as_ref())), "a file of the same name without the tag");

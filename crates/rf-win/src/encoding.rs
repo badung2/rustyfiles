@@ -7,6 +7,12 @@ use std::sync::OnceLock;
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IDEFAULTANSICODEPAGE, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 use windows::core::PCWSTR;
 
+/// Product name for native Windows registrations, using the Windows UI language.
+pub fn product_display_name() -> &'static str {
+    let lang = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+    if lang & 0x03ff == 0x0012 { "BD 탐색기" } else { "BD Explorer" }
+}
+
 pub fn legacy_ansi_codepage() -> u32 {
     static CP: OnceLock<u32> = OnceLock::new();
     *CP.get_or_init(|| {

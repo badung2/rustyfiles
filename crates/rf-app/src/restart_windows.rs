@@ -125,7 +125,7 @@ mod tests {
     fn every_window_comes_back_once() {
         let dir = Folder::new();
         // (a first restart may come before the folder is there)
-        let path = dir.0.join("rustyfiles").join(FILE);
+        let path = dir.0.join("bd-explorer-rf").join(FILE);
         // ("" is Home)
         let open = vec![window(&["C:\\Work", "D:\\Photos"]), window(&[""])];
         write(&path, open.clone(), 1_000).unwrap();

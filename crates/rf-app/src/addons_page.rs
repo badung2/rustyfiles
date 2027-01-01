@@ -772,7 +772,7 @@ pub fn update_waiting() -> Option<String> {
     WAITING.lock().ok()?.first().map(|i| format!("{} {}", i.name, i.version))
 }
 
-/// Starts the background checks for add-on updates. (A test copy with its own `RUSTYFILES_CONFIG_DIR` has its own add-ons there,
+/// Starts the background checks for add-on updates. (A test copy with its own `BD_EXPLORER_RF_CONFIG_DIR` has its own add-ons there,
 /// so it checks and updates only those; `RUSTYFILES_ADDONS_MANIFEST` gives it a list of its own.)
 pub fn start_checks(cx: &mut App) {
     cx.spawn(async move |cx| {

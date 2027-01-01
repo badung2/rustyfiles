@@ -33,8 +33,8 @@ pub fn quitting() -> bool {
 
 fn labels() -> rf_win::tray::Labels {
     rf_win::tray::Labels {
-        tooltip: "rustyfiles".into(),
-        open: t!("rustyfiles'ı aç").into(),
+        tooltip: crate::brand::display_name().into(),
+        open: if crate::i18n::active().code().eq_ignore_ascii_case("ko-KR") { "BD 탐색기 열기".into() } else { "Open BD Explorer".into() },
         new_window: t!("Yeni pencere").into(),
         settings: t!("Ayarlar").into(),
         quit: t!("Çıkış").into(),

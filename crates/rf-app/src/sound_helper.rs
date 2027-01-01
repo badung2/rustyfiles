@@ -1,4 +1,4 @@
-//! The process that reads and plays the sounds of the grid's tiles (`sound_tiles`): `rustyfiles.exe --sound-helper`.
+//! The process that reads and plays the sounds of the grid's tiles (`sound_tiles`): `bd-explorer-rf.exe --sound-helper`.
 //!
 //! WHY A PROCESS. The release profile aborts on a panic, and tiles open files while a folder is merely browsed: a damaged sound may
 //! end this process, never the file manager (as with the video thumbnails, `video_thumb`). The playing is in it too: it decodes the

@@ -175,7 +175,7 @@ pub(crate) fn classic_extra_shown(id: u32, background: bool, mp: &crate::setting
         MENU_COPY_NAME | MENU_COPY_STEM => mp.copy_name && (background || mp.copy_path),
         MENU_TERMINAL | MENU_TERMINAL_ADMIN => mp.terminal,
         MENU_EXTRACT_HERE | MENU_EXTRACT_SMART | MENU_EXTRACT_TO | MENU_EXTRACT_PICK | MENU_ZIP | MENU_7Z => mp.compress,
-        MENU_TAGS | MENU_REMOVE_TAG | MENU_CLEAR_TAGS => mp.tags,
+        MENU_TAGS | MENU_REMOVE_TAG | MENU_CLEAR_TAGS => false,
         MENU_SHELF => mp.shelf,
         MENU_REFRESH => mp.refresh,
         _ => true,
@@ -1861,12 +1861,6 @@ impl FolderView {
             }
             v.push(item(MENU_ZIP, t!("ZIP olarak sıkıştır")));
             v.push(item(MENU_7Z, t!("7z olarak sıkıştır")));
-            v.push(item(MENU_TAGS, t!("Etiketle…")));
-            if tag_view_id.is_some() {
-                v.push(item(MENU_REMOVE_TAG, t!("Etiketi kaldır")));
-            } else if cx.global::<crate::tags::Tags>().0.any_tagged(&items) {
-                v.push(item(MENU_CLEAR_TAGS, t!("Tüm etiketleri kaldır")));
-            }
             v.push(item(MENU_SHELF, t!("Rafa ekle\tCtrl+Shift+S")));
             // as in our own menu, where it is a submenu (issue 1074: "Send with Ferry" was missing with "Always the classic
             // Windows menu" on); here it opens a second menu with the devices, as "Tag…" does
@@ -2779,7 +2773,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
-    const ITEMS: [u32; 20] = [
+    const ITEMS: [u32; 19] = [
         MENU_OPEN_LOCATION,
         MENU_NEW_TAB,
         MENU_PIN,
@@ -2795,7 +2789,6 @@ mod tests {
         MENU_EXTRACT_PICK,
         MENU_ZIP,
         MENU_7Z,
-        MENU_TAGS,
         MENU_SHELF,
         MENU_OTHER_OPEN,
         MENU_OTHER_COPY,
@@ -2854,14 +2847,17 @@ mod tests {
             one(|m| m.compress = false),
             vec![MENU_EXTRACT_HERE, MENU_EXTRACT_SMART, MENU_EXTRACT_TO, MENU_EXTRACT_PICK, MENU_ZIP, MENU_7Z]
         );
-        assert_eq!(one(|m| m.tags = false), vec![MENU_TAGS]);
+        assert!(one(|m| m.tags = false).is_empty());
         assert_eq!(one(|m| m.shelf = false), vec![MENU_SHELF]);
         // the background's Refresh row (issue 3696) goes with our menu's Refresh switch
         assert!(classic_extra_shown(MENU_REFRESH, true, &on));
         assert!(!classic_extra_shown(MENU_REFRESH, true, &MenuPrefs { refresh: false, ..MenuPrefs::default() }));
-        // "Remove all tags" (issue 4904) follows the Tags switch just like Tag…
-        assert!(classic_extra_shown(MENU_CLEAR_TAGS, false, &on));
-        assert!(!classic_extra_shown(MENU_CLEAR_TAGS, false, &MenuPrefs { tags: false, ..MenuPrefs::default() }));
+        // Restored menu settings cannot re-enable hidden tag commands.
+        let legacy = MenuPrefs { tags: true, ..MenuPrefs::default() };
+        for id in [MENU_TAGS, super::MENU_REMOVE_TAG, MENU_CLEAR_TAGS] {
+            assert!(!classic_extra_shown(id, false, &on));
+            assert!(!classic_extra_shown(id, false, &legacy));
+        }
         // switches the classic menu has no row for change nothing
         assert!(one(|m| m.open_in_new_window = false).is_empty());
         assert!(one(|m| m.create_shortcut = false).is_empty());

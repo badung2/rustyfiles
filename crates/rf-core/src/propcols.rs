@@ -61,7 +61,7 @@ impl ChosenColumns {
                 None => (item.as_str(), DEFAULT_WIDTH),
             };
             let name = name.trim();
-            if !is_canonical_name(name) || cols.iter().any(|c| c.name == name) || cols.len() >= MAX_COLUMNS {
+            if name.eq_ignore_ascii_case("System.Keywords") || !is_canonical_name(name) || cols.iter().any(|c| c.name == name) || cols.len() >= MAX_COLUMNS {
                 continue;
             }
             cols.push(ChosenColumn { name: name.to_string(), width: width.clamp(MIN_WIDTH, MAX_WIDTH) });
@@ -110,7 +110,7 @@ impl ChosenColumns {
             self.cols.remove(i);
             return false;
         }
-        if self.cols.len() >= MAX_COLUMNS || !is_canonical_name(name) {
+        if name.eq_ignore_ascii_case("System.Keywords") || self.cols.len() >= MAX_COLUMNS || !is_canonical_name(name) {
             return false;
         }
         self.cols.push(ChosenColumn { name: name.to_string(), width: width.clamp(MIN_WIDTH, MAX_WIDTH) });
@@ -708,6 +708,15 @@ mod tests {
         let again = ChosenColumns::from_setting(&c.to_setting());
         assert_eq!(again, c);
         assert!(ChosenColumns::from_setting(&[]).is_empty());
+    }
+
+    #[test]
+    fn keyword_columns_cannot_be_restored_or_enabled() {
+        let mut columns = ChosenColumns::from_setting(&s(&["System.Keywords:160", "System.Title:100"]));
+        assert_eq!(columns.to_setting(), s(&["System.Title:100"]));
+        assert!(!columns.toggle("System.Keywords", 160));
+        assert!(!columns.toggle("system.keywords", 160));
+        assert_eq!(columns.len(), 1);
     }
 
     #[test]

@@ -81,7 +81,7 @@ pub fn needs_the_folder(args: &[String]) -> bool {
     false
 }
 
-/// `I:` and nothing more: a drive without a folder (issue 4225: `rustyfiles.exe "I:"`). Windows would read it as the drive's own
+/// `I:` and nothing more: a drive without a folder (issue 4225: `bd-explorer-rf.exe "I:"`). Windows would read it as the drive's own
 /// current directory, but the program opens the drive's root for it (tried with the working directory in a folder of the drive), so
 /// nothing here needs the folder the process stands in.
 fn is_bare_drive(a: &str) -> bool {
@@ -129,33 +129,33 @@ pub fn leave_drive(letter: char) -> bool {
 mod tests {
     use super::*;
 
-    const EXE: &str = r"C:\Users\x\AppData\Local\rustyfiles\current\rustyfiles.exe";
+    const EXE: &str = r"C:\Users\x\AppData\Local\bd-explorer-rf\current\bd-explorer-rf.exe";
 
     #[test]
     fn the_installation_is_the_folder_above_current() {
-        assert_eq!(install_root(Path::new(EXE)), Some(PathBuf::from(r"C:\Users\x\AppData\Local\rustyfiles")));
-        assert_eq!(install_root(Path::new(r"C:\Users\x\AppData\Local\rustyfiles\CURRENT\directlook.exe")), Some(PathBuf::from(r"C:\Users\x\AppData\Local\rustyfiles")));
+        assert_eq!(install_root(Path::new(EXE)), Some(PathBuf::from(r"C:\Users\x\AppData\Local\bd-explorer-rf")));
+        assert_eq!(install_root(Path::new(r"C:\Users\x\AppData\Local\bd-explorer-rf\CURRENT\bd-explorer-rf-directlook.exe")), Some(PathBuf::from(r"C:\Users\x\AppData\Local\bd-explorer-rf")));
         // a portable copy or a build: the program's own folder
-        assert_eq!(install_root(Path::new(r"D:\tools\rustyfiles\rustyfiles.exe")), Some(PathBuf::from(r"D:\tools\rustyfiles")));
-        assert_eq!(install_root(Path::new(r"C:\dev\rustyfiles\target\release\rustyfiles.exe")), Some(PathBuf::from(r"C:\dev\rustyfiles\target\release")));
+        assert_eq!(install_root(Path::new(r"D:\tools\rustyfiles\bd-explorer-rf.exe")), Some(PathBuf::from(r"D:\tools\rustyfiles")));
+        assert_eq!(install_root(Path::new(r"C:\dev\rustyfiles\target\release\bd-explorer-rf.exe")), Some(PathBuf::from(r"C:\dev\rustyfiles\target\release")));
         // a folder called "current" at the top of a drive is not the updater's layout: the drive is never the installation
-        assert_eq!(install_root(Path::new(r"C:\current\rustyfiles.exe")), Some(PathBuf::from(r"C:\current")));
+        assert_eq!(install_root(Path::new(r"C:\current\bd-explorer-rf.exe")), Some(PathBuf::from(r"C:\current")));
     }
 
     #[test]
     fn a_process_started_in_its_installation_leaves_and_any_other_stays() {
         let exe = Path::new(EXE);
         // what the shortcut's "Start in" and the updater's restart give
-        assert!(must_leave(exe, Path::new(r"C:\Users\x\AppData\Local\rustyfiles\current")));
-        assert!(must_leave(exe, Path::new(r"C:\Users\x\AppData\Local\rustyfiles\current\")));
-        assert!(must_leave(exe, Path::new(r"\\?\C:\Users\x\AppData\Local\rustyfiles\current")));
+        assert!(must_leave(exe, Path::new(r"C:\Users\x\AppData\Local\bd-explorer-rf\current")));
+        assert!(must_leave(exe, Path::new(r"C:\Users\x\AppData\Local\bd-explorer-rf\current\")));
+        assert!(must_leave(exe, Path::new(r"\\?\C:\Users\x\AppData\Local\bd-explorer-rf\current")));
         assert!(must_leave(exe, Path::new(r"c:\users\X\appdata\local\RUSTYFILES\Current")), "cases are not told apart");
-        assert!(must_leave(exe, Path::new(r"C:\Users\x\AppData\Local\rustyfiles")), "the installation itself: an uninstall removes it");
-        assert!(must_leave(exe, Path::new(r"C:/Users/x/AppData/Local/rustyfiles/current")));
+        assert!(must_leave(exe, Path::new(r"C:\Users\x\AppData\Local\bd-explorer-rf")), "the installation itself: an uninstall removes it");
+        assert!(must_leave(exe, Path::new(r"C:/Users/x/AppData/Local/bd-explorer-rf/current")));
         // a terminal that starts `rustyfiles .` somewhere else means that folder
         assert!(!must_leave(exe, Path::new(r"C:\Users\x\Documents")));
         assert!(!must_leave(exe, Path::new(r"C:\Users\x\AppData\Local")));
-        assert!(!must_leave(exe, Path::new(r"C:\Users\x\AppData\Local\rustyfiles-data")), "a folder that only begins with the same letters");
+        assert!(!must_leave(exe, Path::new(r"C:\Users\x\AppData\Local\bd-explorer-rf-data")), "a folder that only begins with the same letters");
         assert!(!must_leave(exe, Path::new(r"D:\")));
         // the copy of the program that shows the update window runs from the temporary folder
         let copy = Path::new(r"C:\Users\x\AppData\Local\Temp\rustyfiles-update\rustyfiles-update.exe");
@@ -188,7 +188,7 @@ mod tests {
         assert!(needs(&[r"N:\", "."]));
     }
 
-    /// Issue 4225: the Event Log named rustyfiles.exe ("I:") and directlook.exe (`--background --parent <pid>`) as the two programs that
+    /// Issue 4225: the Event Log named bd-explorer-rf.exe ("I:") and bd-explorer-rf-directlook.exe (`--background --parent <pid>`) as the two programs that
     /// stopped an eject. Neither argument is a path that needs the folder the process was started in.
     #[test]
     fn a_bare_drive_and_our_own_process_number_need_no_folder() {

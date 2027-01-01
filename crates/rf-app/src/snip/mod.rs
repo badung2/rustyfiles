@@ -5,7 +5,7 @@
 //! HOW TO START IT
 //! * Win+Shift+S, through the key layer (`shell/keylayer.rs`), only while Explorer is not the shell;
 //! * the "Ekran alıntısı" button of the dock's control centre;
-//! * `rustyfiles.exe --snip`: the running dock, or the running rustyfiles without a dock, is asked for the snip and the new process
+//! * `bd-explorer-rf.exe --snip`: the running dock, or the running rustyfiles without a dock, is asked for the snip and the new process
 //!   ends at once ([`hand_over`], issue 2810).
 //!   With none running it is a process of its own that does only this and ends when it is over ([`run_standalone`]); it needs neither
 //!   the dock nor the key layer.
@@ -60,7 +60,7 @@ use notice::NoticeView;
 use overlay::OverlayView;
 use toolbar::ToolbarView;
 
-/// `rustyfiles.exe --snip`.
+/// `bd-explorer-rf.exe --snip`.
 pub const ARG: &str = "--snip";
 
 /// Whether the first command-line argument asks for the standalone snip.

@@ -1,4 +1,4 @@
-//! The dock (experimental): `rustyfiles.exe --dock` puts three floating islands above the bottom of the primary monitor, in the
+//! The dock (experimental): `bd-explorer-rf.exe --dock` puts three floating islands above the bottom of the primary monitor, in the
 //! spirit of a taskbar of our own. Version 1 does not hide or replace the Windows taskbar and is not the shell; Explorer keeps the
 //! desktop, the Start menu and the notifications, nothing is injected into anything and nothing needs elevation. Everything it does
 //! is undone when it exits.

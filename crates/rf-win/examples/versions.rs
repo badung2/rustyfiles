@@ -21,7 +21,7 @@ fn main() {
             let (label, exe) = s.split_once('=').expect("label=exe");
             let env = vec![
                 ("RUSTYFILES_MULTI_INSTANCE".into(), "1".into()),
-                ("RUSTYFILES_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()),
+                ("BD_EXPLORER_RF_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()),
                 ("RUSTYFILES_MUTE".into(), "1".into()),
                 ("RUSTYFILES_NO_INDEX".into(), "1".into()),
             ];

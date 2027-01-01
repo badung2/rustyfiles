@@ -1300,7 +1300,7 @@ mod tests {
     }
 
     /// A short look against the others: the 100 000-file folder only, rustyfiles from scratch and in the background, File Explorer
-    /// and Arke when installed; the card goes to %TEMP%\rf-bench-card-quick.png. Put the RELEASE rustyfiles.exe beside the test
+    /// and Arke when installed; the card goes to %TEMP%\rf-bench-card-quick.png. Put the RELEASE bd-explorer-rf.exe beside the test
     /// runner first (`rustyfiles_app` starts the one beside it). Opens windows and needs the mouse left alone for a minute or two:
     /// run by hand (`cargo test -p rf-app --lib quick_versus -- --ignored --nocapture`). The last results of Settings › Speed test
     /// are kept and put back.

@@ -3434,7 +3434,7 @@ fn reload(cx: &mut App) {
 /// may be the one that writes the file. A host that only obeys the message then stays for good, with the switch off and Windows'
 /// taskbar hidden, and nothing short of Task Manager ends it. The settings file is what the switch IS, and the host reads it anyway
 /// (told to, and every 5 s by itself): when it says off, the host goes.
-/// A host that was STARTED with the switch off (by hand, `rustyfiles.exe --dock`, as the dock was tried before it had a switch) is
+/// A host that was STARTED with the switch off (by hand, `bd-explorer-rf.exe --dock`, as the dock was tried before it had a switch) is
 /// not stopped by a file that still says off: it stops once the switch has been on and goes off.
 pub fn switch_stops(was_on: bool, now_on: bool) -> bool {
     was_on && !now_on

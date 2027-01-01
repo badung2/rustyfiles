@@ -187,7 +187,7 @@ impl FolderView {
         let rem = f32::from(window.rem_size());
         let dir = if self.is_search() { None } else { self.location().path() };
         let store = &cx.global::<crate::tags::Tags>().0;
-        let tagged = folder_tagged(store, dir, self.col_prefs(cx).tags);
+        let tagged = folder_tagged(store, dir, false);
         let tags_sig = tagged.iter().fold(0u64, |h, t| t.tags.iter().fold(h.rotate_left(7) ^ 0x9E37, |h, id| h.wrapping_mul(31).wrapping_add(u64::from(*id))));
         let key = Key {
             listing: self.entries_gen,

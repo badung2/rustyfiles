@@ -218,8 +218,8 @@ mod tests {
         assert_eq!(classify_navigation(&dl, &other), Some(NavTransition::BottomToTop), "unrelated drive/sidebar jump");
         assert_eq!(classify_navigation(&Location::Home, &me), Some(NavTransition::BottomToTop));
 
-        let s1 = Location::Search { root: PathBuf::from(r"C:\Users"), query: "a".into() };
-        let s2 = Location::Search { root: PathBuf::from(r"C:\Users"), query: "ab".into() };
+        let s1 = Location::Search { root: PathBuf::from(r"C:\Users"), query: "a".into(), kind: rf_core::SearchKind::Name };
+        let s2 = Location::Search { root: PathBuf::from(r"C:\Users"), query: "ab".into(), kind: rf_core::SearchKind::Name };
         assert_eq!(classify_navigation(&s1, &s2), None, "typing in search must not re-trigger slide");
     }
 }

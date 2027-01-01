@@ -5,7 +5,7 @@
 //! (a real process: its mutex and pipe go when it ends) whose "UI thread" is modelled on the app's: a loop that acts on the
 //! requests that arrive and, on "the last window closed", goes through the quit the app goes through (settings save and name
 //! index stop block the UI thread, GPUI's quit is a task queued behind the tasks already queued, the process ends after that).
-//! The group is private (RUSTYFILES_INSTANCE and RUSTYFILES_CONFIG_DIR are set here), so nothing of the user's is touched.
+//! The group is private (RUSTYFILES_INSTANCE and BD_EXPLORER_RF_CONFIG_DIR are set here), so nothing of the user's is touched.
 //!
 //! N second launches are started at evenly spread moments around the event of the scenario. Each ends as one of
 //!   SHOWN    a window or tab with its folder is there and stays (acted on by a first instance that lives on, or shown by the
@@ -332,8 +332,8 @@ fn main() {
         if args.first().map(String::as_str) != Some("first") {
             std::env::set_var("RUSTYFILES_INSTANCE", format!("probe{}", std::process::id()));
         }
-        if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() {
-            std::env::set_var("RUSTYFILES_CONFIG_DIR", std::env::temp_dir().join("rf-handover-probe-config"));
+        if std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_none() {
+            std::env::set_var("BD_EXPLORER_RF_CONFIG_DIR", std::env::temp_dir().join("rf-handover-probe-config"));
         }
     }
     if args.first().map(String::as_str) == Some("first") {

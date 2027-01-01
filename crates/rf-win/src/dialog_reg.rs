@@ -18,7 +18,9 @@ fn registered(classes_root: &str, clsid: &str) -> Option<String> {
 }
 
 fn ours(path: &str) -> bool {
-    path.to_lowercase().ends_with(DLL_NAME)
+    let path = std::path::Path::new(path);
+    path.file_name().is_some_and(|n| n.eq_ignore_ascii_case(DLL_NAME))
+        && path.components().any(|p| p.as_os_str().eq_ignore_ascii_case("bd-explorer-rf-dialog") || p.as_os_str().eq_ignore_ascii_case("BDExplorerRF"))
 }
 
 /// Points both classes at `dll`.
@@ -84,7 +86,9 @@ mod tests {
     #[test]
     fn enable_disable_heal_in_scratch_key() {
         let root = format!(r"Software\rustyfiles-dlg-test-{}\Classes", std::process::id());
-        let dir = std::env::temp_dir().join(format!("rf-dlg-{}", std::process::id()));
+        let scratch = std::env::temp_dir().join(format!("rf-dlg-{}", std::process::id()));
+        let dir = scratch.join("bd-explorer-rf-dialog");
+        assert!(!ours(r"C:\Old\rustyfiles-dialog\rustyfiles_dialog.dll"));
         std::fs::create_dir_all(&dir).unwrap();
         let dll = dir.join(DLL_NAME);
         std::fs::write(&dll, b"x").unwrap();
@@ -116,6 +120,6 @@ mod tests {
         disable(&root).unwrap();
         assert!(registered(&root, CLSIDS[0]).is_some());
         let _ = CURRENT_USER.remove_tree(format!(r"Software\rustyfiles-dlg-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }

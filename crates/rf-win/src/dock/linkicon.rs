@@ -32,7 +32,7 @@ enum OwnAppIcon {
     /// No explicit override synced yet (fall through to the Start Menu shortcut index).
     #[default]
     Unset,
-    /// `Settings::app_icon` was cleared back to Default: return `None` for `rustyfiles.exe`
+    /// `Settings::app_icon` was cleared back to Default: return `None` for `bd-explorer-rf.exe`
     /// immediately rather than reading a stale `rustyfiles.lnk` while it is being rewritten.
     Default,
     /// `Settings::app_icon` names a custom icon file (`.ico` / `.exe` / `.dll`).
@@ -80,7 +80,7 @@ pub fn icon_source(icon: &LinkIcon) -> IconSource {
 
 /// Whether `program` names rustyfiles' own executable.
 pub fn is_own_program(program: &Path) -> bool {
-    program.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rustyfiles.exe"))
+    program.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bd-explorer-rf.exe"))
 }
 
 fn own_app_icon_of(wanted: Option<&str>, force_default: bool, exists: impl Fn(&Path) -> bool) -> OwnAppIcon {
@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn own_app_icon_override_tracks_custom_default_and_unset_states() {
-        assert!(is_own_program(Path::new(r"C:\Users\u\AppData\Local\rustyfiles\current\rustyfiles.exe")));
+        assert!(is_own_program(Path::new(r"C:\Users\u\AppData\Local\bd-explorer-rf\current\bd-explorer-rf.exe")));
         assert!(is_own_program(Path::new(r"C:\Apps\RUSTYFILES.EXE")));
         assert!(!is_own_program(Path::new(r"C:\Apps\notepad.exe")));
 

@@ -192,7 +192,7 @@ pub fn pages<'a>(releases: &'a [Release], current: Core, since: Option<Core>) ->
 /// The version this copy runs. A test copy (its own settings folder) may name another one in `RUSTYFILES_WHATS_NEW_VERSION`, so the page
 /// can be tried without building another version.
 fn running_version() -> String {
-    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some()
+    if std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_some()
         && let Ok(v) = std::env::var("RUSTYFILES_WHATS_NEW_VERSION")
     {
         return v;

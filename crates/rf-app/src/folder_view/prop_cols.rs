@@ -112,6 +112,7 @@ pub(crate) fn property_list() -> Option<Arc<Vec<wp::PropInfo>>> {
 
 /// Keeps the list the chooser loaded, and the names and kinds in it for the headers.
 pub(crate) fn set_property_list(list: Vec<wp::PropInfo>) -> Arc<Vec<wp::PropInfo>> {
+    let list: Vec<_> = list.into_iter().filter(|p| !p.canonical.eq_ignore_ascii_case("System.Keywords")).collect();
     {
         let mut c = catalog().lock();
         for p in &list {
@@ -702,7 +703,7 @@ impl FolderView {
 
     /// Sort by a property from the Sort menu, in the menu's direction (`self.sort.dir`), in any layout.
     pub(crate) fn props_sort_by(&mut self, name: Arc<str>, cx: &mut Context<Self>) {
-        if self.loading || !self.props_local() {
+        if name.eq_ignore_ascii_case("System.Keywords") || self.loading || !self.props_local() {
             return;
         }
         self.props.sort = Some(PropSort { name, dir: self.sort.dir, by_column: false });
@@ -757,7 +758,7 @@ impl FolderView {
 
     /// Group by a property (the Group menu): the same, with the groups made once every value is in.
     pub(crate) fn props_group_by(&mut self, name: Arc<str>, cx: &mut Context<Self>) {
-        if self.loading || !self.props_local() {
+        if name.eq_ignore_ascii_case("System.Keywords") || self.loading || !self.props_local() {
             return;
         }
         self.props.group = Some(PropGroup { name, keys: None, carry: None });

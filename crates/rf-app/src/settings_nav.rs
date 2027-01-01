@@ -246,6 +246,9 @@ pub fn cat_of(sub: Sub) -> Cat {
 /// Windows' shell), and their pages were empty: they are left out of the list, the search and the links to them.
 /// An add-on's page is there only while the add-on is installed (design 1.10: the store's row says what it adds).
 pub fn on_this_system(sub: Sub) -> bool {
+    if matches!(sub, Sub::About | Sub::GeneralStartup | Sub::Tags) {
+        return false;
+    }
     if crate::addons_page::id_of_page(sub).is_some() {
         return crate::addons_page::has_page(sub);
     }
@@ -793,6 +796,12 @@ mod tests {
             let opened = place_from_arg(new).place.and_then(|p| p.sub).unwrap();
             assert!(holds(opened, page), "{new} opens {opened:?}, whose rows do not go to that page");
         }
+    }
+
+    #[test]
+    fn tag_settings_are_not_listed() {
+        assert!(!on_this_system(Sub::Tags));
+        assert!(!subs(Cat::Files).iter().any(|info| info.sub == Sub::Tags));
     }
 
     /// Every address of the new layout opens the sub-page that draws its rows today; a new category's name opens its first page.

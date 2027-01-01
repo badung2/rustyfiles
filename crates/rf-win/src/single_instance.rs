@@ -48,7 +48,7 @@ fn names_in_session(app: &str, session: u32) -> (String, String) {
     // A separate settings folder (tests, portable copies) is a separate instance group:
     // its second launch must not land in the user's everyday window. A portable copy has its own folder without the variable
     // (discussion 1208: started while the installed rustyfiles ran, it opened in the installed one's window).
-    let dir = std::env::var_os("RUSTYFILES_CONFIG_DIR").or_else(|| crate::portable::data_dir().map(|d| d.into_os_string()));
+    let dir = std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").or_else(|| crate::portable::data_dir().map(|d| d.into_os_string()));
     let suffix = match dir {
         Some(dir) => {
             use std::hash::{Hash, Hasher};
@@ -59,7 +59,7 @@ fn names_in_session(app: &str, session: u32) -> (String, String) {
         None => String::new(),
     };
     let session = if SESSION_SCOPED.contains(&app) && session > LEGACY_SESSIONS { format!("-s{session}") } else { String::new() };
-    (format!("Local\\{app}-{user}{suffix}{session}"), format!(r"\\.\pipe\{app}-{user}{suffix}{session}"))
+    (format!("Local\\bd-explorer-rf-{app}-{user}{suffix}{session}"), format!(r"\\.\pipe\bd-explorer-rf-{app}-{user}{suffix}{session}"))
 }
 
 pub enum Role {
@@ -148,7 +148,7 @@ pub fn runs_elevated_elsewhere(app: &str) -> bool {
     refused
 }
 
-/// Another `rustyfiles.exe` of this very program, in this session, runs elevated while this process does not. A scan of the process
+/// Another `bd-explorer-rf.exe` of this very program, in this session, runs elevated while this process does not. A scan of the process
 /// list: asked only when the hand-over found nobody to talk to.
 pub fn elevated_copy_runs() -> bool {
     !elevation_of(None).unwrap_or(false) && same_program_runs_elevated()

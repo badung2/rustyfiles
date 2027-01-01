@@ -558,15 +558,41 @@ fn has_shell_row(items: &[Item]) -> bool {
     items.iter().any(|item| matches!(item, Item::Sub { items: Sub::Pending { key: "more", .. }, .. }))
 }
 
+/// Position in the popup monitor's logical coordinates. Two displays at different scales can
+/// overlap in logical coordinates, so use the physical anchor to choose the Windows display.
+fn popup_target(window: &Window, pos: Point<Pixels>, cx: &App) -> (Point<Pixels>, Bounds<Pixels>, Option<DisplayId>) {
+    let owner = window.display(cx);
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{HWND, POINT};
+        use windows::Win32::Graphics::Gdi::{ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+        let hwnd = HWND(crate::look::window::hwnd_of(window) as *mut _);
+        let scale = window.scale_factor();
+        let mut pt = POINT { x: (f32::from(pos.x) * scale).round() as i32, y: (f32::from(pos.y) * scale).round() as i32 };
+        // SAFETY: only convert the live owner's client point and read the monitor containing it.
+        if unsafe { ClientToScreen(hwnd, &mut pt) }.as_bool() {
+            let monitor = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+            let id = DisplayId::new(monitor.0 as u64);
+            let display = owner.as_ref().filter(|d| d.id() == id).cloned()
+                .or_else(|| cx.displays().into_iter().find(|d| d.id() == id));
+            if let Some(display) = display {
+                let scale = if owner.as_ref().is_some_and(|d| d.id() == id) { scale } else { rf_win::window::scale_at_screen(pt.x, pt.y) };
+                return (point(px(pt.x as f32 / scale), px(pt.y as f32 / scale)), display.visible_bounds(), Some(id));
+            }
+        }
+    }
+    let bounds = window.bounds();
+    let anchor = bounds.origin + pos;
+    owner.map_or((anchor, bounds, None), |d| (anchor, d.visible_bounds(), Some(d.id())))
+}
+
 fn present_menu(mut state: HostState, window: &mut Window, cx: &mut App) {
     state.waiting = false;
     let view = state.view.clone();
     // Acrylic popups (Windows 11); RF_INWINDOW_MENU=1 or a failure falls back to drawing the
     // menu inside the window.
     if !in_window_menus() {
-        let anchor = window.bounds().origin + view.read(cx).pos;
-        let area = window.display(cx).map(|d| d.bounds()).unwrap_or_else(|| window.bounds());
-        let display = crate::theme::popup_display(window, cx);
+        let (anchor, area, display) = popup_target(window, view.read(cx).pos, cx);
         let wins = state.wins.clone();
         view.update(cx, |m, _| {
             let late_shell = m.first_shell.take().is_some();
@@ -987,7 +1013,7 @@ fn sync_popups(view: &Entity<MenuView>, cx: &mut App) -> bool {
     if have.len() == 1 && wanted.len() == 1 && !passive && !surface.glass() && grows_in_place(&have[0].1, &wanted[0]) {
         // (`set_bounds` takes the whole window as it was made; `resize` would add the frame's pixels to it)
         let bounds = wanted[0].bounds;
-        if have[0].0.update(cx, |_, window, _| window.set_bounds(bounds, None)).is_ok() {
+        if have[0].0.update(cx, |_, window, _| window.set_bounds(bounds, display)).is_ok() {
             have[0].1 = wanted[0].clone();
         }
     }
@@ -1306,15 +1332,32 @@ fn popup_height(items: &[Item], quick: bool, m: &Metrics, opaque: bool) -> f32 {
 /// the whole menu a menu height away from the click near the bottom of the screen (issue 2539). A click within `EDGE` of the top
 /// edge still hangs from the top edge (issue 1795).
 fn menu_y(ay: f32, bottom: f32, py: f32, h: f32) -> f32 {
-    py.clamp(ay + EDGE, (bottom - EDGE - h).max(ay + EDGE))
+    let (top, bottom) = menu_edges(ay, bottom);
+    py.clamp(top, (bottom - h).max(top))
+}
+
+/// Leave an edge gap without consuming a very small in-window fallback's available area.
+fn menu_edges(start: f32, end: f32) -> (f32, f32) {
+    let end = end.max(start);
+    let edge = EDGE.min((end - start) / 4.);
+    (start + edge, end - edge)
+}
+
+fn menu_x(px: f32, width: f32, left: f32, right: f32) -> f32 {
+    let (left, right) = menu_edges(left, right);
+    let x = if px + width > right { px - width } else { px };
+    x.clamp(left, (right - width).max(left))
 }
 
 /// A late extension must not move the commands already under the pointer (issue 1998): the top edge stays. The menu grows down as far
 /// as the screen has room, and only what does not fit there scrolls. (With the height kept too, a menu with half a screen free under
 /// it hid its last row under a scroll bar.)
 fn root_placement(ay: f32, bottom: f32, py: f32, h: f32, shown: Option<(f32, f32)>) -> (f32, f32) {
+    let (top, edge) = menu_edges(ay, bottom);
+    let h = h.min(edge - top);
     let Some((y, height)) = shown else { return (menu_y(ay, bottom, py, h), h) };
-    (y, h.min((bottom - EDGE - y).max(height)))
+    let y = y.clamp(top, (edge - height).max(top));
+    (y, h.min(edge - y))
 }
 
 /// Whether the first level's window can be made taller where it stands, in place of a new window over it: the same menu with rows that
@@ -1339,9 +1382,10 @@ const FIT_SLACK: f32 = 1.0;
 /// Where a submenu `width` wide starts, for a parent menu that starts at `parent`: beside it in the reading direction (`rtl`: at its
 /// left), or on the other side when it would pass the edge of the area from `left` to `right`. Pure.
 fn submenu_x(parent: f32, width: f32, left: f32, right: f32, rtl: bool) -> f32 {
+    let (left, right) = menu_edges(left, right);
     let (after, before) = (parent + width - 2., parent - width + 2.);
-    let x = if rtl && before >= left + EDGE || after + width > right - EDGE { before } else { after };
-    x.max(left + EDGE)
+    let x = if rtl && before >= left || after + width > right { before } else { after };
+    x.clamp(left, (right - width).max(left))
 }
 
 /// Whether a level `full` high has to scroll inside an area `cap` high (none: the level is laid out at its own height). Pure.
@@ -2147,7 +2191,10 @@ impl MenuView {
         let m = liquid::metrics(self.surface.glass());
         let (ax, ay) = (f32::from(area.origin.x), f32::from(area.origin.y));
         let (right, bottom) = (ax + f32::from(area.size.width), ay + f32::from(area.size.height));
-        let max_h = (bottom - ay - 2. * EDGE).max(m.row_h);
+        let (left_edge, right_edge) = menu_edges(ax, right);
+        let (top_edge, bottom_edge) = menu_edges(ay, bottom);
+        let width = self.width().min(right_edge - left_edge);
+        let max_h = bottom_edge - top_edge;
         let mut out: Vec<Bounds<Pixels>> = Vec::new();
         for (lv, items) in levels.iter().enumerate() {
             let quick = lv == 0 && !self.quick.is_empty();
@@ -2159,8 +2206,7 @@ impl MenuView {
             let (x, y) = match out.last() {
                 None => {
                     let (px_, py_) = (f32::from(anchor.x), f32::from(anchor.y));
-                    let mut x = if px_ + self.width() > right - EDGE { px_ - self.width() } else { px_ };
-                    x = x.clamp(ax + EDGE, (right - EDGE - self.width()).max(ax + EDGE));
+                    let x = menu_x(px_, width, ax, right);
                     let shown = self.popup.as_ref().filter(|pp| pp.late_shell).and_then(|pp| {
                         pp.wins.borrow().first().map(|(_, key)| (f32::from(key.bounds.origin.y), f32::from(key.bounds.size.height)))
                     });
@@ -2176,14 +2222,9 @@ impl MenuView {
                     // (a parent that scrolls: where the row is now; the offset is 0 or below)
                     let scrolled = f32::from(self.scroll_of(lv - 1).offset().y);
                     let row_y = py0 + m.pad_y + if parent_quick { quick_h(&m) } else { 0. } + parent[..ix].iter().map(|i| i.height(&m)).sum::<f32>() + scrolled;
-                    let x = submenu_x(px0, self.width(), ax, right, gpui::layout_rtl());
-                    let mut y = row_y - m.pad_y;
-                    if y + h > bottom - EDGE {
-                        y = (bottom - EDGE - h).max(ay + EDGE);
-                    }
-                    // (its row scrolled up past the screen's top: the submenu stays on the screen; above it, its window was given
-                    // a place on no display and came up as large as the screen, issue 205)
-                    y = y.max(ay + EDGE);
+                    let x = submenu_x(px0, width, ax, right, gpui::layout_rtl());
+                    // Its row may have scrolled past the top; clamp both ends, including the monitor's taskbar inset.
+                    let y = menu_y(ay, bottom, row_y - m.pad_y, h);
                     (x, y)
                 }
             };
@@ -2195,7 +2236,7 @@ impl MenuView {
                 }
                 fits[lv] = wanted <= h;
             }
-            out.push(Bounds::new(point(px(x), px(y)), size(px(self.width()), px(h))));
+            out.push(Bounds::new(point(px(x), px(y)), size(px(width), px(h))));
         }
         out
     }
@@ -2219,7 +2260,7 @@ impl MenuView {
         let bordered = self.bordered() && self.popup.is_some() && std::env::var_os("RF_INWINDOW_MENU").is_none();
         let cap = max_h.map(|mh| mh - if bordered { 2. } else { 0. });
         let scroll = level_scrolls(full, cap, self.fits.borrow().get(lv).copied());
-        let list_max = cap.unwrap_or(full) - 2. * m.pad_y - if quick { quick_h(&m) } else { 0. };
+        let list_max = (cap.unwrap_or(full) - 2. * m.pad_y - if quick { quick_h(&m) } else { 0. }).max(0.);
         let handle = self.scroll_of(lv);
         let mut list =
             v_flex().id(("menu-list", lv)).relative().when(scroll, |d| d.max_h(px(list_max)).overflow_y_scroll().track_scroll(&handle));
@@ -2276,7 +2317,7 @@ impl Render for MenuView {
                     .absolute()
                     .left(px(x))
                     .top(px(y))
-                    .w(px(self.width()))
+                    .w(r.size.width)
                     .bg(p.popup_fill(Popup::Card, None))
                     .text_color(p.text)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2713,6 +2754,26 @@ mod tests {
         assert_eq!(submenu_x(2020., 300., 1920., 3840., true), 2318., "the left edge is the display's own");
         assert_eq!(submenu_x(100., 300., 0., 500., true), 8., "room on neither side: from the left edge");
         assert_eq!(submenu_x(100., 300., 0., 500., false), 8.);
+    }
+
+    #[test]
+    fn an_oversized_menu_stays_inside_the_negative_origin_work_area() {
+        use super::{menu_edges, menu_x, root_placement, submenu_x};
+        let (left, right) = (-480., -80.);
+        let (top, bottom) = (-660., -30.);
+        let (inside_left, inside_right) = menu_edges(left, right);
+        let (inside_top, inside_bottom) = menu_edges(top, bottom);
+        let w = inside_right - inside_left;
+        let (y, h) = root_placement(top, bottom, -40., 5000., None);
+        assert_eq!((y, y + h), (inside_top, inside_bottom));
+        assert!(level_scrolls(5000., Some(h), Some(false)));
+        for x in [left - 20., left, -200., right, right + 20.] {
+            assert_eq!(menu_x(x, w, left, right), inside_left);
+            assert_eq!(submenu_x(x, w, left, right, false), inside_left);
+            assert_eq!(submenu_x(x, w, left, right, true), inside_left);
+        }
+        let (y, h) = root_placement(top, bottom, -40., 5000., Some((-170., 100.)));
+        assert_eq!((y, y + h), (-170., inside_bottom), "late rows scroll without moving visible items");
     }
 
     #[test]

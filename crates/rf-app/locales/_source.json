@@ -27056,5 +27056,41 @@
   "key": "Windows cannot do this with \"{name}\": a name that ends with a dot or a space, or is the name of a device, leads it to another item. Rename it first.",
   "tr": "Windows cannot do this with \"{name}\": a name that ends with a dot or a space, or is the name of a device, leads it to another item. Rename it first.",
   "en": "Windows cannot do this with \"{name}\": a name that ends with a dot or a space, or is the name of a device, leads it to another item. Rename it first."
+ },
+ {
+  "id": "6bb62b46",
+  "key": "Bu sayfadaki ayarlar ilk kurulduğundaki değerlerine döner; diğer sayfaların ayarları ve dil aynen kalır. Sık kullanılanlarınız ve açık sekmeleriniz de kalır.",
+  "tr": "Bu sayfadaki ayarlar ilk kurulduğundaki değerlerine döner; diğer sayfaların ayarları ve dil aynen kalır. Sık kullanılanlarınız ve açık sekmeleriniz de kalır.",
+  "en": "The settings on this page go back to their first-run values; other pages' settings and your language stay as they are. Your favourites and open tabs stay too."
+ },
+ {
+  "id": "235bee64",
+  "key": "Bütün ayarlar ilk kurulduğundaki değerlerine döner. Diliniz, sık kullanılanlarınız ve açık sekmeleriniz kalır; tekrar açılışta aynı sekmelerle açılır.",
+  "tr": "Bütün ayarlar ilk kurulduğundaki değerlerine döner. Diliniz, sık kullanılanlarınız ve açık sekmeleriniz kalır; tekrar açılışta aynı sekmelerle açılır.",
+  "en": "Every setting goes back to its first-run value. Your language, favourites and open tabs stay; it reopens with the same tabs."
+ },
+ {
+  "id": "134de694",
+  "key": "Dönüş dilinize, sık kullanılanlarınıza ve sekmelerinize dokunmaz.",
+  "tr": "Dönüş dilinize, sık kullanılanlarınıza ve sekmelerinize dokunmaz.",
+  "en": "The reset does not touch your language, favourites or tabs."
+ },
+ {
+  "id": "cc89e0dd",
+  "key": "Diğer sayfaların ayarları, diliniz, sık kullanılanlarınız ve sekmeleriniz aynen kalır. Birkaç ayar ancak yeniden başlatılınca etkili olur; yeniden başlatma istenir.",
+  "tr": "Diğer sayfaların ayarları, diliniz, sık kullanılanlarınız ve sekmeleriniz aynen kalır. Birkaç ayar ancak yeniden başlatılınca etkili olur; yeniden başlatma istenir.",
+  "en": "Other pages' settings, your language, favourites and tabs stay as they are. A few settings only take effect after a restart; the app will ask."
+ },
+ {
+  "id": "aeaed666",
+  "key": "Diliniz, sık kullanılanlarınız ve sekmeleriniz kalır. Birkaç ayar ancak yeniden başlatılınca etkili olur; yeniden başlatma istenir.",
+  "tr": "Diliniz, sık kullanılanlarınız ve sekmeleriniz kalır. Birkaç ayar ancak yeniden başlatılınca etkili olur; yeniden başlatma istenir.",
+  "en": "Your language, favourites and tabs stay. A few settings only take effect after a restart; the app will ask."
+ },
+ {
+  "id": "4a5728cf",
+  "key": "En altta Ayarlar'ın üstünde, listede (hyperdownload ile birlikte) ya da sabitlenmiş klasörlerin arasında",
+  "tr": "En altta Ayarlar'ın üstünde, listede (hyperdownload ile birlikte) ya da sabitlenmiş klasörlerin arasında",
+  "en": "At the bottom above Settings, in the list (with hyperdownload), or among pinned folders"
  }
 ]

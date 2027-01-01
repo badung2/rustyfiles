@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn a_cold_start_keeps_the_item_off_the_command_line() {
-        let exe = Path::new(r"C:\app\rustyfiles.exe");
+        let exe = Path::new(r"C:\app\bd-explorer-rf.exe");
         let file = Path::new(r"C:\clips\A & B, test.exe");
         let cmd = selection_command(exe, file);
         assert_eq!(cmd.get_program(), exe.as_os_str());

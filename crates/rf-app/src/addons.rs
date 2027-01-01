@@ -239,7 +239,7 @@ impl System {
 /// add-ons in `rustyfiles\addons`, an update also ended inalterm with every shell in it (and would end HyperDownload in the middle
 /// of a download, and HyperTask). The updater's log showed inalterm.exe and its two OpenConsole.exe among the killed processes.
 ///
-/// A copy with settings of its own (`RUSTYFILES_CONFIG_DIR`) and the portable copy keep them in their own folder, as before: no
+/// A copy with settings of its own (`BD_EXPLORER_RF_CONFIG_DIR`) and the portable copy keep them in their own folder, as before: no
 /// updater runs there.
 pub fn root() -> Option<PathBuf> {
     let base = crate::settings::local_data_dir()?;
@@ -259,7 +259,7 @@ fn root_for(base: &Path, own_folder: bool) -> PathBuf {
 
 /// Whether this copy keeps everything in its own data folder (a test copy, the portable copy).
 fn keeps_own_folder() -> bool {
-    std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some_and(|d| !d.is_empty()) || rf_win::portable::data_dir().is_some()
+    std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_some_and(|d| !d.is_empty()) || rf_win::portable::data_dir().is_some()
 }
 
 /// Where add-ons were installed up to 1.3.0-beta.1: inside rustyfiles' own folder. What is still there is moved out by
@@ -1335,7 +1335,7 @@ mod tests {
     fn add_ons_move_out_whole_and_the_extension_stays() {
         let t = std::env::temp_dir().join(format!("rf-addons-move-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
-        let (old, new) = (t.join("rustyfiles").join("addons"), t.join("rustyfiles-addons"));
+        let (old, new) = (t.join("bd-explorer-rf").join("addons"), t.join("bd-explorer-rf-addons"));
         let term = old.join("inalterm");
         std::fs::create_dir_all(term.join("0.1.3")).unwrap();
         std::fs::write(term.join("0.1.3").join("inalterm.exe"), b"x").unwrap();
@@ -1369,7 +1369,7 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let t = std::env::temp_dir().join(format!("rf-addons-busy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
-        let (old, new) = (t.join("rustyfiles").join("addons"), t.join("rustyfiles-addons"));
+        let (old, new) = (t.join("bd-explorer-rf").join("addons"), t.join("bd-explorer-rf-addons"));
         let a = old.join("hypertask");
         std::fs::create_dir_all(a.join("2.0.0")).unwrap();
         std::fs::write(a.join("2.0.0").join("hypertask.exe"), b"x").unwrap();
@@ -1678,8 +1678,8 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("rf-addons-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
-        // SAFETY of the env change: this test is the only one that reads RUSTYFILES_CONFIG_DIR in this module's tests
-        unsafe { std::env::set_var("RUSTYFILES_CONFIG_DIR", tmp.join("cfg")) };
+        // SAFETY of the env change: this test is the only one that reads BD_EXPLORER_RF_CONFIG_DIR in this module's tests
+        unsafe { std::env::set_var("BD_EXPLORER_RF_CONFIG_DIR", tmp.join("cfg")) };
         // a zip with the program in it
         let src = tmp.join("src");
         std::fs::create_dir_all(&src).unwrap();
@@ -1705,7 +1705,7 @@ mod tests {
         assert!(installed("demo").is_none());
         // Share the isolated settings folder so two tests never race to set the environment.
         try_hyperdrive_package(&tmp);
-        unsafe { std::env::remove_var("RUSTYFILES_CONFIG_DIR") };
+        unsafe { std::env::remove_var("BD_EXPLORER_RF_CONFIG_DIR") };
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

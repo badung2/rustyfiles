@@ -5,12 +5,20 @@ use crate::hyperdrive::{CloudPath, is_cloud};
 /// The Home page is named "This PC" (the app sets it from its settings).
 pub static HOME_AS_THIS_PC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SearchKind {
+    Name,
+    Content,
+    /// Keep the existing Windows Search behavior for external search-ms links.
+    Windows,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Location {
     Home,
     Path(PathBuf),
     RecycleBin,
-    Search { root: PathBuf, query: String },
+    Search { root: PathBuf, query: String, kind: SearchKind },
     Settings,
     /// All files carrying a tag (see `tags::TagStore`).
     Tag(u32),
@@ -25,6 +33,8 @@ pub enum Location {
     DiskUsage(PathBuf),
     /// HyperDownload's page: what is downloading and what was downloaded.
     Downloads,
+    /// The separately hosted Argus task manager, not a filesystem location.
+    TaskManager,
     /// The "What's new" page a window shows once after an update (not saved in a session: it is only ever shown once).
     WhatsNew,
 }
@@ -97,14 +107,14 @@ impl Location {
             }
         }
         let query = query.filter(|q| !q.trim().is_empty())?;
-        Some(Location::Search { root: root?, query: query.trim().to_string() })
+        Some(Location::Search { root: root?, query: query.trim().to_string(), kind: SearchKind::Windows })
     }
 
     /// The same place with its path tidied (see [`clean_path`]).
     pub fn cleaned(self) -> Location {
         match self {
             Location::Path(p) => Location::Path(clean_path(&p)),
-            Location::Search { root, query } => Location::Search { root: clean_path(&root), query },
+            Location::Search { root, query, kind } => Location::Search { root: clean_path(&root), query, kind },
             Location::DiskUsage(p) => Location::DiskUsage(clean_path(&p)),
             other => other,
         }
@@ -167,7 +177,7 @@ impl Location {
                 Path::new(parsing).parent().map(|p| Location::Path(p.to_path_buf()))
             }
             Location::Shell { parsing, .. } => Some(shell_parent(parsing)),
-            Location::Home => None,
+            Location::Home | Location::TaskManager => None,
         }
     }
 
@@ -186,6 +196,7 @@ impl Location {
             Location::Shell { name, .. } => name.clone(),
             Location::DiskUsage(p) => crate::tr::tr("Disk kullanımı — {name}").replace("{name}", &display_name(p)),
             Location::Downloads => "HyperDownload".into(),
+            Location::TaskManager => "Görev Yöneticisi".into(),
             Location::WhatsNew => "Yenilikler".into(),
             Location::Path(p) => display_name(p),
         }
@@ -513,7 +524,7 @@ mod tests {
         assert_eq!(Location::from_shell_name(r"C:\Users\x\Pictures.library-ms"), None);
         // a search in a library has no folder of its own, and Up goes back to the library
         let file = Path::new("libs").join("Pictures.library-ms");
-        let search = Location::Search { root: file.clone(), query: "cat".into() };
+        let search = Location::Search { root: file.clone(), query: "cat".into(), kind: SearchKind::Name };
         assert_eq!(search.path(), None);
         assert_eq!(search.parent(), Some(Location::Library { file, name: "Pictures".into() }));
         assert_eq!(Location::searched(PathBuf::new()), Location::Home);
@@ -562,7 +573,7 @@ mod tests {
 
     #[test]
     fn a_search_goes_up_to_where_it_was_started() {
-        let search = |root: &str| Location::Search { root: root.into(), query: "a".into() };
+        let search = |root: &str| Location::Search { root: root.into(), query: "a".into(), kind: SearchKind::Name };
         assert_eq!(search("").parent(), Some(Location::Home));
         assert_eq!(search("/docs").parent(), Some(Location::Path("/docs".into())));
     }
@@ -818,21 +829,21 @@ fn percent_decode(s: &str) -> String {
 
 #[cfg(test)]
 mod search_ms_tests {
-    use super::Location;
+    use super::{Location, SearchKind};
     use std::path::PathBuf;
 
     #[test]
     fn search_links_open_a_search() {
         let l = Location::from_search_ms("search-ms:query=rapor&crumb=location:C%3A%5CUsers%5Calex");
-        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"C:\Users\alex"), query: "rapor".into() }));
+        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"C:\Users\alex"), query: "rapor".into(), kind: SearchKind::Windows }));
         // plain path, other parameters, a spaced query, the first location wins
         let l = Location::from_search_ms(r#""search-ms:displayname=Ara&crumb=location:D:\İş Klasörü&query=yıl+sonu%20raporu&crumb=location:E:\""#);
-        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"D:\İş Klasörü"), query: "yıl sonu raporu".into() }));
+        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"D:\İş Klasörü"), query: "yıl sonu raporu".into(), kind: SearchKind::Windows }));
         // the folder is decoded once: a name holding %20 or + keeps them
         let l = Location::from_search_ms("search-ms:query=rapor&crumb=location:C%3A%5Cmy%2520folder");
-        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"C:\my%20folder"), query: "rapor".into() }));
+        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"C:\my%20folder"), query: "rapor".into(), kind: SearchKind::Windows }));
         let l = Location::from_search_ms("search-ms:query=rapor&crumb=location:C%3A%5Ca%2Bb");
-        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"C:\a+b"), query: "rapor".into() }));
+        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"C:\a+b"), query: "rapor".into(), kind: SearchKind::Windows }));
         // through the launch parser too
         assert!(matches!(Location::from_shell_name("SEARCH-MS:query=x&crumb=location:C:%5C"), Some(Location::Search { .. })));
         // no query or no location: not a search we can show

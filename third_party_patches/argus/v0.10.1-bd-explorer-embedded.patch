@@ -1,0 +1,368 @@
+diff --git a/BD-EXPLORER-MODIFICATIONS.md b/BD-EXPLORER-MODIFICATIONS.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a01c729fd470462afba1196762d547740a22a72
+--- /dev/null
++++ b/BD-EXPLORER-MODIFICATIONS.md
+@@ -0,0 +1,36 @@
++# BD Explorer embedded-window variant of Argus
++
++Modified 2026-12-31, by BD Explorer contributors. Based on Argus v0.10.1,
++upstream commit f5dcdf717a2207e322218ed03a403c9b4dbb54e8. Upstream authors,
++copyright notices, third-party notices, and AGPL-3.0-or-later license are
++retained. This source is the corresponding source for the separately
++executing Argus binary shipped in BD Explorer's installer.
++
++The only application changes add the explicit --bd-explorer-embedded command
++line option and omit the main window's client-drawn brand and caption buttons
++in that mode. The embedded top/side About navigation item is omitted and
++normal next/previous-page cycling skips it; explicit Ctrl+9 still reaches the
++About page, and Settings directly exposes the original license/no-warranty
++notice and legal notice dialogs. The automatic portable-copy download notice
++and its onboarding card are omitted only in embedded mode; no portable
++notice preference is written by that mode. The actual portable runtime,
++security warnings, search field, remaining pages, helper
++processes and data handling are unchanged. Running without that flag retains
++the normal Argus navigation, window controls and portable-copy notice.
++Embedded mode alone skips tray registration and hides its tray controls.
++
++Build on Windows x64 with the upstream locked Cargo dependencies, MSVC/Windows
++SDK, Rust 1.101.0, and Node specified by .node-version. The package is an
++unsigned build of that exact modified source, using the original build script
++(which first builds the required helpers):
++
++  $env:ARGUS_BUILD_METADATA = 'bd-explorer.embedded.3'
++  $env:CARGO_PROFILE_RELEASE_LTO = 'thin'
++  $env:CARGO_BUILD_JOBS = '4'
++  rustup run 1.101.0-x86_64-pc-windows-msvc node scripts/build.mjs --arch x64
++
++The binary embeds the original license, notices and modified-build version.
++The BD Explorer installer includes this source archive, LICENSE.txt,
++THIRD-PARTY-NOTICES.txt and Argus-bundle.json with build/source checksums.
++No upstream signing credentials are necessary. See docs-en/development
++for the unchanged upstream build requirements.
+diff --git a/src-gpui/src/frontend/backend.rs b/src-gpui/src/frontend/backend.rs
+index 9d84f5649733ee4761713e489f70e25965a11b01..d7a28be71a6b916bd7aa5b0cb795db3f830380c7 100644
+--- a/src-gpui/src/frontend/backend.rs
++++ b/src-gpui/src/frontend/backend.rs
+@@ -1805,11 +1805,11 @@ impl Desktop {
+         // Ctrl+Tab and Ctrl+Shift+Tab: the next and the previous page, as
+         // Ctrl+1–9 also while typing in the search box.
+         if key == "tab" && m.control && !m.alt && !m.platform {
+-            self.act(
+-                FrontendAction::Page(self.nav.page.cycle(m.shift)),
+-                window,
+-                cx,
+-            );
++            let mut page = self.nav.page.cycle(m.shift);
++            if self.options.bd_explorer_embedded && page == Page::About {
++                page = page.cycle(m.shift);
++            }
++            self.act(FrontendAction::Page(page), window, cx);
+             cx.stop_propagation();
+             return;
+         }
+diff --git a/src-gpui/src/frontend/layout.rs b/src-gpui/src/frontend/layout.rs
+index 1dabcb64d0f81042d7668482243c8be501d56e18..9f6b06ce57e14d91b6da9b795b658d39b6d9d669 100644
+--- a/src-gpui/src/frontend/layout.rs
++++ b/src-gpui/src/frontend/layout.rs
+@@ -62,6 +62,7 @@ type SelectedTabGeometry = (usize, Bounds<Pixels>, Bounds<Pixels>);
+ /// independently: a narrower pane must never fit *more* letters.
+ fn side_labels(
+     names: &[String; PAGES.len()],
++    visible_count: usize,
+     width: f32,
+     window: &Window,
+     cx: &App,
+@@ -70,7 +71,7 @@ fn side_labels(
+     let widths = names
+         .each_ref()
+         .map(|name| theme::text_width(name, size, window, cx));
+-    let widest = widths.into_iter().max().unwrap_or_default().ceil() + px(1.);
++    let widest = widths[..visible_count].iter().copied().max().unwrap_or_default().ceil() + px(1.);
+     let room = px(width - 2. * NAV_INSET - NAV_SPACING) - window.rem_size();
+     let spare = f32::from(room - widest);
+     let gap = (spare / 2.).clamp(6., NAV_SPACING);
+@@ -313,9 +314,22 @@ impl Desktop {
+         cx: &mut Context<Self>,
+     ) -> AnyElement {
+         let p = self.nav.palette;
+-        let selected = PAGES
++        // About is the final page. In the embedded tab it remains accessible
++        // explicitly (Ctrl+9), but not as a separate top/side navigation tab.
++        // Treat explicit About as Settings for the visible selection marker.
++        let pages = if self.options.bd_explorer_embedded {
++            &PAGES[..PAGES.len() - 1]
++        } else {
++            &PAGES[..]
++        };
++        let selected_page = if self.options.bd_explorer_embedded && self.nav.page == Page::About {
++            Page::Settings
++        } else {
++            self.nav.page
++        };
++        let selected = pages
+             .iter()
+-            .position(|page| page.0 == self.nav.page)
++            .position(|page| page.0 == selected_page)
+             .unwrap_or(0);
+         let names = PAGES.map(|(page, _)| label(&format!("shell.page.{page}")));
+         let nav_scroll = window
+@@ -330,7 +344,7 @@ impl Desktop {
+             // Keep the minimum-width spelling while fading to icons. No
+             // intermediate ellipsis, and reversing the drag retraces it.
+             let width = side_width.max(side_nav::MIN) - if scrolls { scrollbar::SIZE } else { 0. };
+-            side_labels(&names, width, window, cx)
++            side_labels(&names, pages.len(), width, window, cx)
+         } else {
+             (NAV_SPACING, [const { None }; PAGES.len()])
+         };
+@@ -381,6 +395,7 @@ impl Desktop {
+             let size = cx.theme().font_size;
+             names
+                 .iter()
++                .take(pages.len())
+                 .map(|name| {
+                     let named = window
+                         .text_system()
+@@ -507,7 +522,7 @@ impl Desktop {
+             gpui_kit::base::Tab::new(("page", index))
+                 .selected(chosen)
+                 .line_height(theme::line_height())
+-                .set_position(index + 1, PAGES.len())
++                .set_position(index + 1, pages.len())
+                 .accessibility_label(name.clone())
+                 .relative()
+                 .flex()
+@@ -697,7 +712,7 @@ impl Desktop {
+                 })
+                 .when(!wrap && !morphing, |tabs| tabs.flex_shrink_0())
+                 .children(
+-                    PAGES
++                    pages
+                         .iter()
+                         .enumerate()
+                         .map(|(index, (page, glyph))| entry(index, *page, glyph)),
+@@ -765,7 +780,7 @@ impl Desktop {
+                     });
+                 }
+             });
+-        for (index, (page, glyph)) in PAGES.iter().enumerate() {
++        for (index, (page, glyph)) in pages.iter().enumerate() {
+             // Components, Settings and About sit apart at the end.
+             if *page == Page::Components {
+                 items = items.child(div().flex_1());
+@@ -918,30 +933,8 @@ impl Desktop {
+     ) -> AnyElement {
+         let p = self.nav.palette;
+         let navigation_at_top = self.navigation_at_top(window);
+-        let window_brand: SharedString = argus_app::config::app_title().into();
+-        let owner = cx.entity().downgrade();
+         let height = theme::dimension("toolbarHeight");
+-        let start = div()
+-            .flex()
+-            .items_center()
+-            .gap(px(10.))
+-            .pl(px(4.))
+-            .flex_shrink_0()
+-            // Spanning the side pane lines the search box up with the page.
+-            .when(!navigation_at_top, |d| {
+-                d.min_w(px(self.visible_side_nav_width(window)) - px(8.))
+-            })
+-            .text_size(theme::font(14.))
+-            .text_color(p.ink)
+-            // 24 px: a pixel master at every standard scaling
+-            // (24/30/36/42/48 device pixels, as on the taskbar).
+-            .child(widgets::logo(24.))
+-            .child(window_brand)
+-            .on_prepaint(track_title(
+-                0,
+-                self.nav.toolbar_regions.clone(),
+-                owner.clone(),
+-            ));
++        let embedded = self.options.bd_explorer_embedded;
+         let mut toolbar = div()
+             .relative()
+             .w_full()
+@@ -949,8 +942,32 @@ impl Desktop {
+             .flex_shrink_0()
+             .flex()
+             .flex_col()
+-            .bg(p.background)
+-            .child(
++            .bg(p.background);
++        if !embedded {
++            let window_brand: SharedString = argus_app::config::app_title().into();
++            let owner = cx.entity().downgrade();
++            let start = div()
++                .flex()
++                .items_center()
++                .gap(px(10.))
++                .pl(px(4.))
++                .flex_shrink_0()
++                // Spanning the side pane lines the search box up with the page.
++                .when(!navigation_at_top, |d| {
++                    d.min_w(px(self.visible_side_nav_width(window)) - px(8.))
++                })
++                .text_size(theme::font(14.))
++                .text_color(p.ink)
++                // 24 px: a pixel master at every standard scaling
++                // (24/30/36/42/48 device pixels, as on the taskbar).
++                .child(widgets::logo(24.))
++                .child(window_brand)
++                .on_prepaint(track_title(
++                    0,
++                    self.nav.toolbar_regions.clone(),
++                    owner.clone(),
++                ));
++            toolbar = toolbar.child(
+                 self.title_row(
+                     div()
+                         // Exactly the room before the caption buttons.
+@@ -967,11 +984,19 @@ impl Desktop {
+                     cx,
+                 ),
+             );
++        }
+         if self.has_search() {
+             let regions = *self.nav.toolbar_regions.borrow();
+             // The row's 4 px inset before the caption buttons, and 8 px more;
+             // right to left, the brand is on the right and they on the left.
+-            let (left, right) = if gpui_kit::gpui::is_right_to_left_interface() {
++            let (left, right) = if embedded {
++                // No brand or caption neighbors: keep the same real search
++                // widget centered within the child viewport at every width.
++                (
++                    px(12.),
++                    window.viewport_size().width - px(12.),
++                )
++            } else if gpui_kit::gpui::is_right_to_left_interface() {
+                 (regions[2].left() + px(12.), regions[0].left() - px(8.))
+             } else {
+                 (regions[0].right() + px(8.), regions[2].right() - px(12.))
+diff --git a/src-gpui/src/frontend/pages/components.rs b/src-gpui/src/frontend/pages/components.rs
+index e5416728fec91f23edf1fa649b8d69508d005edb..bc522b61048096675676846856874122f76915a8 100644
+--- a/src-gpui/src/frontend/pages/components.rs
++++ b/src-gpui/src/frontend/pages/components.rs
+@@ -312,6 +312,9 @@ impl Desktop {
+     /// hidden the settings that go with it fold away. The descriptions of
+     /// the icon and of closing the window say what closing does as set.
+     fn tray_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<SectionCard> {
++        if self.options.bd_explorer_embedded {
++            return Vec::new();
++        }
+         let settings = &self.held.settings;
+         let (visible, look, menu, card, resident) = (
+             settings.tray_visible,
+diff --git a/src-gpui/src/frontend/pages/settings/mod.rs b/src-gpui/src/frontend/pages/settings/mod.rs
+index bf2c634c09b4b8d305c08e65bf65f84253ea6796..5fd06d570a1c13ece023c5ebc1cabaef5ac5301a 100644
+--- a/src-gpui/src/frontend/pages/settings/mod.rs
++++ b/src-gpui/src/frontend/pages/settings/mod.rs
+@@ -219,6 +219,38 @@ impl Desktop {
+         let mut cards: Vec<SectionCard> = vec![];
+         match section {
+             "language" => {
++                if self.options.bd_explorer_embedded {
++                    // The hidden About tab does not remove the application's
++                    // prominent license/no-warranty notice or legal dialogs.
++                    cards.push(self.setting_text(
++                        "bd-embedded-license",
++                        "DocumentIcon",
++                        "settings.about.license.title",
++                        "settings.about.license.desc",
++                        vec![
++                            self.btn(
++                                "bd-embedded-license-view",
++                                label("settings.about.license.view"),
++                                None,
++                                Tone::Plain,
++                            )
++                            .on_click(cx.listener(|this, _, window, cx| {
++                                this.open_dialog("license", json!({}), window, cx)
++                            }))
++                            .into_any_element(),
++                            self.btn(
++                                "bd-embedded-notices-view",
++                                label("settings.about.notices.view"),
++                                None,
++                                Tone::Plain,
++                            )
++                            .on_click(cx.listener(|this, _, window, cx| {
++                                this.open_dialog("notices", json!({}), window, cx)
++                            }))
++                            .into_any_element(),
++                        ],
++                    ));
++                }
+                 let lang_title = label("settings.language.title");
+                 cards.push(SectionCard::new(
+                     self.setting(
+diff --git a/src-gpui/src/frontend/portable.rs b/src-gpui/src/frontend/portable.rs
+index 9ffa39ec40c947849802280b904f85433cd704b5..2b4a36f35e99b980968465b8c6d52b17c77c3e6c 100644
+--- a/src-gpui/src/frontend/portable.rs
++++ b/src-gpui/src/frontend/portable.rs
+@@ -35,6 +35,7 @@ impl Desktop {
+     /// (`holds_back`): it comes at a later start.
+     pub(in crate::frontend) fn announce_portable(&mut self) -> bool {
+         if self.options.test
++            || self.options.bd_explorer_embedded
+             || !self.portable()
+             || self.holds_back()
+             || self.prefs.get(SHOWN, false)
+diff --git a/src-gpui/src/frontend/welcome/onboarding.rs b/src-gpui/src/frontend/welcome/onboarding.rs
+index d3efa51f27c54f638e09549a56932cd6084ec53e..58c87d218b14217d9bfde039370e923b4a98b02f 100644
+--- a/src-gpui/src/frontend/welcome/onboarding.rs
++++ b/src-gpui/src/frontend/welcome/onboarding.rs
+@@ -55,7 +55,7 @@ impl Desktop {
+             self.act(FrontendAction::CloseOverlay, window, cx);
+             return;
+         }
+-        if self.portable() {
++        if self.portable() && !self.options.bd_explorer_embedded {
+             self.mark_portable_noticed();
+         }
+         self.overlay.busy.insert("onboarding".into());
+@@ -432,7 +432,8 @@ impl Desktop {
+         let mut body = div().flex().flex_col().gap(px(12.));
+         match section {
+             "welcome" => {
+-                let portable = self.portable().then(|| self.onboarding_portable());
++                let portable = (self.portable() && !self.options.bd_explorer_embedded)
++                    .then(|| self.onboarding_portable());
+                 // The hundred dots form the A, then chart the recent CPU loads.
+                 // A portable copy's note takes its room from the mark, which
+                 // moves beside the title, so that the step still shows whole
+diff --git a/src-gpui/src/lib.rs b/src-gpui/src/lib.rs
+index 4953041442e35cfa1a3ce7001a6d37f94459c1f9..e4173ff12a71af2c1e45f6c67291e948838c03db 100644
+--- a/src-gpui/src/lib.rs
++++ b/src-gpui/src/lib.rs
+@@ -111,6 +111,8 @@ pub struct Latest(pub RwLock<Option<Arc<Snapshot>>>);
+ #[derive(Clone)]
+ pub struct Options {
+     pub hidden: bool,
++    /// BD Explorer owns the outer window chrome for this child process.
++    pub bd_explorer_embedded: bool,
+     pub identifier: String,
+     pub fixture: Option<PathBuf>,
+     pub page: String,
+@@ -134,6 +136,7 @@ impl Options {
+         let window = &argus_app::config::manifest()["window"];
+         Self {
+             hidden: args.iter().any(|s| s == "--hidden"),
++            bd_explorer_embedded: args.iter().any(|s| s == "--bd-explorer-embedded"),
+             test: args.iter().any(|s| s == "--test") || fixture.is_some(),
+             control_stdin: args.iter().any(|s| s == "--control-stdin"),
+             identifier,
+diff --git a/src-gpui/src/shell.rs b/src-gpui/src/shell.rs
+index 8611c93a607354d3330fd690500495ef7539afe3..4d11d3da9da07d5998038aac2d90d88c7c335b4d 100644
+--- a/src-gpui/src/shell.rs
++++ b/src-gpui/src/shell.rs
+@@ -414,7 +414,8 @@ pub fn apply_language(app: &Host) {
+ }
+ 
+ pub fn build_tray(app: &Host) -> anyhow::Result<()> {
+-    if app.exit_code().is_some() {
++    // The embedded window is reachable through its host tab, never a tray icon.
++    if app.exit_code().is_some() || std::env::args_os().any(|arg| arg == "--bd-explorer-embedded") {
+         return Ok(());
+     }
+     let Some(window) = app.get_window("main") else {

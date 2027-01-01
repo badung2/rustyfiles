@@ -1004,15 +1004,15 @@ impl Default for MenuPrefs {
             compress: true,
             convert: true,
             convert_ring: true,
-            tags: true,
-            select: true,
+            tags: false,
+            select: false,
             shelf: true,
             terminal: true,
             send_to: true,
             print: false,
             move_to: false,
             git_menu: true,
-            shell_submenu: true,
+            shell_submenu: false,
             quick_as_rows: false,
             prefer_classic_commands: false,
             program_commands: ProgramCommands::Both,
@@ -1124,7 +1124,7 @@ impl Default for ColumnPrefs {
             widths: [150, 150, 150, 100],
             duration: false,
             duration_width: 90,
-            tags: true,
+            tags: false,
             git: true,
             sync: true,
             extra_widths: [130, 120, 150],
@@ -1478,9 +1478,8 @@ pub struct Settings {
     /// running in the background"): the next window opens instantly. On for a new install since 2026-12-10 (a folder opened from
     /// scratch took several times as long, and the speed tests people ran showed that start); a settings file keeps its own value.
     pub run_in_background: bool,
-    /// Keep running in the background without showing an icon in the notification area (issue 2504). Off by default so existing
-    /// behaviour stays unchanged.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    /// Keep running in the background without showing an icon in the notification area (issue 2504). BD Explorer hides it by default.
+    #[serde(skip_serializing_if = "is_true")]
     pub hide_tray_icon: bool,
     /// Status bar: listing time and the GPU/CPU renderer badge (developer info).
     pub show_perf_info: bool,
@@ -1650,7 +1649,7 @@ pub struct Settings {
     /// A folder opened from outside (Win+E, the desktop, another program) gets a window of its own instead of a tab in the newest
     /// window (issue 77). Off by default.
     pub launch_in_new_window: bool,
-    /// Starting rustyfiles again with no folder to open (the Start menu, a shortcut, rustyfiles.exe) only brings the window that is
+    /// Starting rustyfiles again with no folder to open (the Start menu, a shortcut, bd-explorer-rf.exe) only brings the window that is
     /// already open to the front, restored if it was minimised, instead of adding a Home tab to it. A new window is made by New
     /// window (Ctrl+N, the menu, the tray). Off by default.
     pub reuse_window_on_launch: bool,
@@ -2739,7 +2738,7 @@ pub struct Settings {
     /// area, and passes every message on to Explorer's own window unchanged (see `shell/trayhost.rs`, `docs/design/tray-host.md`).
     pub shell_tray_host: bool,
     /// Explorer's taskbar windows (and with them its notification icons) are hidden while the dock runs and shown again when it stops;
-    /// only with rustyfiles-shellguard.exe running as the safety net (see `shell/taskbar_hide.rs`).
+    /// only with bd-explorer-rf-shellguard.exe running as the safety net (see `shell/taskbar_hide.rs`).
     pub shell_hide_taskbar: bool,
     /// With `shell_hide_taskbar`: Explorer's own auto-hide is NOT turned on, so the hidden taskbar does not slide up when the pointer
     /// touches the screen's edge (off: the auto-hide is turned on, as before; see `shell/taskbar_hide.rs`).
@@ -3033,14 +3032,14 @@ impl Default for Settings {
             open_rules: Vec::new(),
             open_packaged_alone: false,
             run_in_background: true,
-            hide_tray_icon: false,
+            hide_tray_icon: true,
             show_perf_info: false,
             notify_long_ops: true,
             sound_long_ops: false,
-            auto_update: true,
+            auto_update: false,
             beta_updates: UpdateChannel::Stable,
             dismissed_update: None,
-            show_whats_new: true,
+            show_whats_new: false,
             whats_new_seen: String::new(),
             first_start_ms: 0,
             starts: 0,
@@ -4386,28 +4385,28 @@ pub fn flight_off_is_old_default(first_start_ms: i64) -> bool {
 pub static BASELINE: crate::merge::BaselineCell = parking_lot::Mutex::new(None);
 
 /// Where data that can be rebuilt lives (remembered folder sizes): `%LOCALAPPDATA%\rustyfiles`,
-/// or `RUSTYFILES_CONFIG_DIR` when set, so test copies keep their data apart.
+/// or `BD_EXPLORER_RF_CONFIG_DIR` when set, so test copies keep their data apart.
 pub fn local_data_dir() -> Option<std::path::PathBuf> {
-    if let Some(d) = std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()) {
+    if let Some(d) = std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return Some(std::path::PathBuf::from(d));
     }
     // the portable copy keeps everything in its own folder (issue 71)
     if let Some(d) = rf_win::portable::data_dir() {
         return Some(d);
     }
-    dirs::data_local_dir().map(|d| d.join("rustyfiles"))
+    dirs::data_local_dir().map(|d| d.join("bd-explorer-rf"))
 }
 
-/// `%APPDATA%\rustyfiles`, or `RUSTYFILES_CONFIG_DIR` when set (portable use, tests).
+/// `%APPDATA%\rustyfiles`, or `BD_EXPLORER_RF_CONFIG_DIR` when set (portable use, tests).
 pub fn app_dir() -> Option<std::path::PathBuf> {
-    if let Some(d) = std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()) {
+    if let Some(d) = std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return Some(std::path::PathBuf::from(d));
     }
     // the portable copy: its own `data` folder (`rf_win::portable`, issue 71)
     if let Some(d) = rf_win::portable::data_dir() {
         return Some(d);
     }
-    dirs::config_dir().map(|d| d.join("rustyfiles"))
+    dirs::config_dir().map(|d| d.join("bd-explorer-rf"))
 }
 
 #[cfg(all(test, windows))]

@@ -107,3 +107,12 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 The interface embeds selected SVGs from Lucide 1.43.0. The [license and copyright notices](crates/rf-ui/assets/icons/LICENSE-LUCIDE)
 cover Lucide (ISC) and the icons derived from Feather (MIT).
+
+## Optional Argus task manager (Windows x64)
+
+The separately executed, modified component is
+[Argus v0.10.1](https://github.com/Ray-lea/Argus/tree/f5dcdf717a2207e322218ed03a403c9b4dbb54e8),
+licensed under AGPL-3.0-or-later. Any package containing Argus must include the
+original license and notices and the corresponding modified source in
+`argus/`. The optional staging procedure, patch and separate Apache-2.0
+notices are in [third_party_patches/argus](third_party_patches/argus/README.md).

@@ -62,7 +62,7 @@ fn open_settings() {
             return;
         }
         if let Ok(me) = std::env::current_exe() {
-            let _ = std::process::Command::new(me.with_file_name("rustyfiles.exe")).arg("--settings=preview/directlook").spawn();
+            let _ = std::process::Command::new(me.with_file_name("bd-explorer-rf.exe")).arg("--settings=preview/directlook").spawn();
         }
     });
 }
@@ -212,10 +212,10 @@ fn parent_of(args: &[String]) -> Option<u32> {
     args.get(at + 1)?.parse().ok()
 }
 
-/// The first argument of rustyfiles.exe that runs DirectLook in it (rf-launcher's directlook.exe passes it on).
+/// The first argument of bd-explorer-rf.exe that runs DirectLook in it (rf-launcher's bd-explorer-rf-directlook.exe passes it on).
 pub const DISPATCH_ARG: &str = "--directlook";
 
-/// DirectLook: `rustyfiles.exe --directlook ...` (see [`DISPATCH_ARG`]).
+/// DirectLook: `bd-explorer-rf.exe --directlook ...` (see [`DISPATCH_ARG`]).
 pub fn main() {
     // (not in the installation folder: see `rf_win::ownfolder`)
     rf_win::ownfolder::leave();
@@ -231,7 +231,7 @@ pub fn main() {
         .init();
     crate::background::DIRECTLOOK_PROCESS.store(true, std::sync::atomic::Ordering::Relaxed);
 
-    // (the tray icon is DirectLook's own: resource 2 of rustyfiles.exe, see rustyfiles.rc)
+    // (the tray icon is DirectLook's own: resource 2 of bd-explorer-rf.exe, see rustyfiles.rc)
     rf_win::tray::set_icon_resource(2);
     let raw: Vec<String> = std::env::args().skip(1).skip_while(|a| a == DISPATCH_ARG).collect();
     let first = parse_args(&raw.iter().map(String::as_str).collect::<Vec<_>>());
@@ -273,8 +273,8 @@ pub fn main() {
         sync_tray(cx);
         // önizleme penceresi kapanınca DirectLook çalışmayı sürdürür (arka planda bekler)
         cx.set_quit_mode(QuitMode::Explicit);
-        // A drive that is about to be ejected: a preview of a file on it closes (issue 4225: Windows' event log named directlook.exe
-        // beside rustyfiles.exe as holding the disk; the file shown, its folder's watch and the working directory are handles on it).
+        // A drive that is about to be ejected: a preview of a file on it closes (issue 4225: Windows' event log named bd-explorer-rf-directlook.exe
+        // beside bd-explorer-rf.exe as holding the disk; the file shown, its folder's watch and the working directory are handles on it).
         // The working directory is left by `rf_win::removal` itself.
         {
             let (tx, mut rx) = futures::channel::mpsc::unbounded::<(char, std::sync::mpsc::Sender<()>)>();

@@ -1,4 +1,4 @@
-//! rustyfiles-shellguard.exe. See the library's docs and `cli.rs` for the command line.
+//! bd-explorer-rf-shellguard.exe. See the library's docs and `cli.rs` for the command line.
 //!
 //! Built for the Windows subsystem: when Winlogon starts it as the shell there must be no console
 //! window. Text output (`--dry-run`, `--check`, errors) goes through `win::console`.
@@ -120,7 +120,7 @@ fn run_shell(args: &cli::Args, dir: &std::path::Path, log: &mut dyn FnMut(&str))
     let registry: &mut dyn Registry = if test { &mut mem_registry } else { &mut real_registry };
 
     let mut procs = RealProcesses::new(args.test_explorer.clone());
-    let mut real_hotkey = RealHotkey::new(if test { "Local\\rustyfiles-test-shellguard-escape" } else { "Local\\rustyfiles-shellguard-escape" });
+    let mut real_hotkey = RealHotkey::new(if test { "Local\\bd-explorer-rf-test-shellguard-escape" } else { "Local\\bd-explorer-rf-shellguard-escape" });
     let mut no_hotkey = NoHotkey;
     let hotkey: &mut dyn Hotkey = if !test || args.test_hotkey { &mut real_hotkey } else { &mut no_hotkey };
     let mut session = RealSession::new(if test { Names::test() } else { Names::real() });
@@ -139,7 +139,7 @@ fn run_shell(args: &cli::Args, dir: &std::path::Path, log: &mut dyn FnMut(&str))
         None => paths::host_exe(args.host.as_deref(), &state, std::env::current_exe().ok().as_deref()),
     };
     let host_args = if test { Vec::new() } else { vec!["--shell".to_string(), "--mode".to_string(), "shell".to_string()] };
-    let cfg = RunConfig { launch: HostLaunch { exe, args: host_args, ready_event: format!("Local\\rustyfiles-shell-ready-{}", std::process::id()) }, panic: args.panic };
+    let cfg = RunConfig { launch: HostLaunch { exe, args: host_args, ready_event: format!("Local\\bd-explorer-rf-shell-ready-{}", std::process::id()) }, panic: args.panic };
     use rf_shellguard::sys::Session;
     // Windows' host for Store apps, which Explorer would start: before the host, or Settings and the Store stay on their splash
     // screens (issue 771). Not for a test run, the panic drill, or a duplicate guard that will exit immediately (issue 4861).

@@ -817,7 +817,7 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
         Page::Files => files(p, s, cx),
         Page::FileTypes => crate::open_rules_page::page(p, s),
         Page::Actions => actions(p, s, cx),
-        Page::Tags => tags(p, cx),
+        Page::Tags => Vec::new(),
         Page::Look => look(p, s, cx),
         Page::Ferry => crate::ferry::page(p, s, cx),
         Page::Search => quick_search_cards(p, s, cx),
@@ -974,6 +974,7 @@ fn show_place(place: Place, cx: &mut App) {
         u.filter_page = None;
     }
     let place = match place.sub {
+        _ if place.cat == Cat::About => Place::sub(Sub::Updates),
         // (a page this system leaves out, asked for by `--settings=dock` or a notice: its category instead)
         Some(sub) if !nav::on_this_system(sub) && !waits_for_addons(sub, cx) => Place::cat(place.cat),
         None => Place::cat(place.cat),
@@ -2480,7 +2481,7 @@ fn reset_card(p: &Palette, sub: Sub) -> AnyElement {
         p,
         L::RotateCcw,
         t!("Bu sayfayı varsayılanlara döndür"),
-        Some(t!("Bu sayfadaki ayarlar ilk kurulduğundaki değerlerine döner; diğer sayfaların ayarları ve dil aynen kalır. Etiketleriniz, sık kullanılanlarınız ve açık sekmeleriniz de kalır.")),
+        Some(t!("Bu sayfadaki ayarlar ilk kurulduğundaki değerlerine döner; diğer sayfaların ayarları ve dil aynen kalır. Sık kullanılanlarınız ve açık sekmeleriniz de kalır.")),
         button("reset-page", p, t!("Sıfırla…"), move |window, cx| confirm_reset(sub, window, cx)),
     )
 }
@@ -2491,7 +2492,7 @@ fn reset_all_card(p: &Palette) -> AnyElement {
         p,
         L::RotateCcw,
         t!("Tüm ayarları varsayılanlara döndür"),
-        Some(t!("Bütün ayarlar ilk kurulduğundaki değerlerine döner. Diliniz, etiketleriniz, sık kullanılanlarınız ve açık sekmeleriniz kalır; tekrar açılışta aynı sekmelerle açılır.")),
+        Some(t!("Bütün ayarlar ilk kurulduğundaki değerlerine döner. Diliniz, sık kullanılanlarınız ve açık sekmeleriniz kalır; tekrar açılışta aynı sekmelerle açılır.")),
         button("reset-all", p, t!("Tümünü sıfırla…"), move |window, cx| confirm_reset_all(window, cx)),
     )
 }
@@ -2507,7 +2508,7 @@ fn confirm_reset(sub: Sub, window: &mut Window, cx: &mut App) {
         format!(
             "{}\n\n{}",
             t!("Bu sayfada varsayılanından farklı bir ayar yok; yapılacak bir şey yok."),
-            t!("Dönüş dilinize, etiketlerinize, sık kullanılanlarınıza ve sekmelerinize dokunmaz.")
+            t!("Dönüş dilinize, sık kullanılanlarınıza ve sekmelerinize dokunmaz.")
         )
     } else {
         // (the changed rows by their labels, "now → default", design 4.6: the count alone did not say what a reset would undo)
@@ -2518,7 +2519,7 @@ fn confirm_reset(sub: Sub, window: &mut Window, cx: &mut App) {
             "{}\n{}\n\n{}",
             t!("Şunlar varsayılanlarına dönecek:"),
             lines.join("\n"),
-            t!("Diğer sayfaların ayarları, diliniz, etiketleriniz, sık kullanılanlarınız ve sekmeleriniz aynen kalır. Birkaç ayar ancak yeniden başlatılınca etkili olur; rustyfiles bunu sorar.")
+            t!("Diğer sayfaların ayarları, diliniz, sık kullanılanlarınız ve sekmeleriniz aynen kalır. Birkaç ayar ancak yeniden başlatılınca etkili olur; yeniden başlatma istenir.")
         )
     };
     crate::prompt::show(
@@ -2571,13 +2572,13 @@ fn confirm_reset_all(window: &mut Window, cx: &mut App) {
         format!(
             "{}\n\n{}",
             t!("Varsayılanından farklı bir ayar yok; yapılacak bir şey yok."),
-            t!("Dönüş dilinize, etiketlerinize, sık kullanılanlarınıza ve sekmelerinize dokunmaz.")
+            t!("Dönüş dilinize, sık kullanılanlarınıza ve sekmelerinize dokunmaz.")
         )
     } else {
         format!(
             "{}\n\n{}",
             format!("{} {}.", t!("Bütün ayarlar varsayılanlarına dönecek:"), count),
-            t!("Diliniz, etiketleriniz, sık kullanılanlarınız ve sekmeleriniz kalır. Birkaç ayar ancak yeniden başlatılınca etkili olur; rustyfiles bunu sorar.")
+            t!("Diliniz, sık kullanılanlarınız ve sekmeleriniz kalır. Birkaç ayar ancak yeniden başlatılınca etkili olur; yeniden başlatma istenir.")
         )
     };
     crate::prompt::show(
@@ -3610,7 +3611,6 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 (t!("Kenar çubuğuna sabitle"), m.pin, |s, v| s.menu.pin = v),
                 (t!("Sıkıştır / Çıkar"), m.compress, |s, v| s.menu.compress = v),
                 (t!("Dönüştür"), m.convert, |s, v| s.menu.convert = v),
-                (t!("Etiketler"), m.tags, |s, v| s.menu.tags = v),
                 (t!("Seç"), m.select, |s, v| s.menu.select = v),
                 (t!("Rafa ekle"), m.shelf, |s, v| s.menu.shelf = v),
                 (t!("Terminalde aç"), m.terminal, |s, v| s.menu.terminal = v),
@@ -5769,10 +5769,6 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     let on = shown("network");
                     move |_, cx| settings::update(cx, |s| show_section(s, "network", !on))
                 })),
-                sub(&pp, t!("Etiketler"), None, switch("sb-tags", &pp, shown("tags"), {
-                    let on = shown("tags");
-                    move |_, cx| settings::update(cx, |s| show_section(s, "tags", !on))
-                })),
                 // (discussion 720)
                 sub(&pp, t!("Geri Dönüşüm Kutusu"), None, switch("sb-recycle-shown", &pp, shown("recycle"), {
                     let on = shown("recycle");
@@ -5781,7 +5777,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 sub(
                     &pp,
                     t!("Geri Dönüşüm Kutusu'nun yeri"),
-                    Some(t!("En altta Ayarlar'ın üstünde, listede Etiketler'in altında (hyperdownload ile birlikte) ya da sabitlenmiş klasörlerin arasında")),
+                    Some(t!("En altta Ayarlar'ın üstünde, listede (hyperdownload ile birlikte) ya da sabitlenmiş klasörlerin arasında")),
                     dropdown(
                         "sb-recycle-place",
                         &pp,
@@ -6094,12 +6090,11 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         None,
         None,
         move || {
-            const SECTIONS: [(&str, &str, &str); 6] = [
+            const SECTIONS: [(&str, &str, &str); 5] = [
                 ("quick", "hm-quick", "Hızlı Erişim"),
                 ("drives", "hm-drives", "Sürücüler"),
                 ("devices", "hm-devices", "Cihazlar"),
                 ("network", "hm-network", "Ağ konumları"),
-                ("tags", "hm-tags", "Etiketler"),
                 ("recent", "hm-recent", "Son kullanılanlar"),
             ];
             let mut rows: Vec<AnyElement> = SECTIONS
@@ -6470,7 +6465,7 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             dropdown(
                 "sort",
                 p,
-                s.default_sort,
+                crate::folder_view::visible_sort_key(s.default_sort),
                 vec![
                     (SortKey::Name, t!("Ad").into()),
                     (SortKey::Modified, t!("Değiştirme tarihi").into()),
@@ -6516,9 +6511,8 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     (6, t!("Yıl").into()),
                     (7, t!("Ay").into()),
                     (8, t!("Gün").into()),
-                    (9, t!("Etiket").into()),
                 ],
-                |s, v| s.default_group = crate::folder_view::GroupBy::ALL[v.min(9)].1.into(),
+                |s, v| s.default_group = crate::folder_view::GroupBy::ALL[v.min(8)].1.into(),
             ),
         ),
         card(
@@ -6541,13 +6535,12 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         None,
         move || {
             type Set = fn(&mut Settings, bool);
-            let rows: [(&str, bool, Set); 12] = [
+            let rows: [(&str, bool, Set); 11] = [
                 (t!("Değiştirme tarihi"), c.modified, |s, v| s.columns.modified = v),
                 (t!("Oluşturma tarihi"), c.created, |s, v| s.columns.created = v),
                 (t!("Tür"), c.kind, |s, v| s.columns.kind = v),
                 (t!("Boyut"), c.size, |s, v| s.columns.size = v),
                 (t!("Süre"), c.duration, |s, v| s.columns.duration = v),
-                (t!("Dosya etiketi"), c.tags, |s, v| s.columns.tags = v),
                 (t!("Git durumu"), c.git, |s, v| s.columns.git = v),
                 (t!("Eşitleme durumu"), c.sync, |s, v| s.columns.sync = v),
                 (t!("Son commit mesajı"), c.git_message, |s, v| s.columns.git_message = v),
@@ -6573,7 +6566,7 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
 }
 
 pub fn group_ix(g: &str) -> usize {
-    crate::folder_view::GroupBy::ALL.iter().position(|(_, name)| *name == g).unwrap_or(0)
+    crate::folder_view::GroupBy::ALL.iter().position(|(group, name)| *name == g && *group != crate::folder_view::GroupBy::Tag).unwrap_or(0)
 }
 
 fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
@@ -7889,57 +7882,6 @@ fn shell_keys_left(p: &Palette, s: &Settings) -> Vec<AnyElement> {
     }
 }
 
-fn tags(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
-    let defs = cx.global::<crate::tags::Tags>().0.defs.clone();
-    let mut list = v_flex().py_1();
-    for d in defs {
-        let (id, name, color) = (d.id, d.name.clone(), d.color);
-        let rename_name = name.clone();
-        list = list.child(
-            h_flex()
-                .min_h(px(48.))
-                .pl(px(56.))
-                .pr_4()
-                .gap_3()
-                .items_center()
-                .child(
-                    div()
-                        .id(("tag-color", id as usize))
-                        .size(px(18.))
-                        .rounded_full()
-                        .bg(rgb(color))
-                        .cursor_pointer()
-                        .on_click(move |ev: &ClickEvent, window, cx| {
-                            let items = crate::tags::color_items(id, color);
-                            fluent_menu::show(Menu { quick: Vec::new(), items }, ev.position(), window, cx);
-                        }),
-                )
-                .child(div().flex_1().text_sm().child(crate::i18n::td(&name)))
-                .child(button(("tag-edit", id as usize), p, t!("Yeniden adlandır"), move |window, cx| {
-                    // the box starts from the name the list shows: a tag the app came with is kept under its Turkish name and shown
-                    // in the interface's language, and the box began with the Turkish one (issue 320)
-                    crate::tags::name_dialog(Some((id, crate::i18n::td(&rename_name))), |_| {}, window, cx)
-                }))
-                .child(button(("tag-del", id as usize), p, t!("Sil"), move |window, cx| {
-                    crate::tags::delete_dialog(id, window, cx)
-                })),
-        );
-    }
-    vec![
-        shell(p)
-            .child(card_body(
-                p,
-                L::Tag,
-                t!("Etiketler").into(),
-                Some(t!("Renkli etiketlerle dosyaları klasörlerden bağımsız gruplayın. Renge tıklayarak değiştirin.").into()),
-                Some(button("tag-new", p, t!("Yeni etiket"), |window, cx| crate::tags::name_dialog(None, |_| {}, window, cx))),
-            ))
-            .child(div().h(px(1.)).bg(p.divider))
-            .child(list)
-            .into_any_element(),
-    ]
-}
-
 fn dev(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // The editors that are installed (`rf_win::editors`): each is a button that chooses it, and "automatic" is the first of them.
     // The look for them asks the disk and the registry, so it runs on another thread and the page is drawn again when the list
@@ -8488,7 +8430,7 @@ mod space_opens_tests {
 
 fn look_starts_with_windows(on: bool) {
     if let Some((exe, args)) = crate::look::ipc::start_with_windows_command() {
-        if let Err(e) = rf_win::dialogs::set_start_with_windows_as("DirectLook", &exe, &args, on) {
+        if let Err(e) = rf_win::dialogs::set_start_with_windows_as("BDExplorerRFDirectLook", &exe, &args, on) {
             log::warn!("DirectLook start with Windows: {e}");
         }
     }
@@ -9582,119 +9524,10 @@ pub(crate) fn update_channels() -> Vec<(crate::settings::UpdateChannel, String)>
 }
 
 /// Update status and the button that fits it (Settings → About).
-fn update_card(p: &Palette, s: &Settings) -> AnyElement {
-    use crate::installer::State;
-    let state = crate::installer::state();
-    let text = match &state {
-        State::NotInstalled => t!("Bu kopya kurulum programıyla kurulmadı: güncellemeleri GitHub'dan indirin.").to_string(),
-        State::Store => t!("Güncellemeleri Microsoft Store getirir.").to_string(),
-        State::StoreUpdate => t!("Microsoft Store'da yeni sürüm var.").to_string(),
-        State::Idle => t!("Güncellemeler GitHub'dan gelir.").to_string(),
-        State::Checking => t!("Denetleniyor…").to_string(),
-        State::UpToDate => t!("rustyfiles güncel.").to_string(),
-        State::Available(v) => format!("{} {v}", t!("Yeni sürüm var:")),
-        // (the percent sign where the language puts it: issue 1114, "%85" in a language that writes "85%")
-        State::Downloading(v, pct) => format!("{} {v} · {}", t!("İndiriliyor:"), crate::i18n::pct(*pct as f32)),
-        State::Preparing(v) => format!("{} {v}", t!("Hazırlanıyor:")),
-        State::Ready(v) => format!("{} {v}. {}", t!("İndirildi:"), t!("Yeniden başlatınca uygulanır.")),
-        State::Failed(e) => format!("{} {e}", t!("Denetlenemedi:")),
-    };
-    let control = match state {
-        State::NotInstalled => button("upd-web", p, t!("Sürümler sayfası"), |_, _| open_url(RELEASES_URL)),
-        // (the app's own page in the Store, Store ID 9N240DPGLG00: its updates are offered there)
-        State::Store => h_flex()
-            .gap_2()
-            .child(button("upd-check", p, t!("Güncellemeleri denetle"), |window, cx| {
-                check_updates_now(cx);
-                window.refresh();
-            }))
-            .child(button("upd-store", p, t!("Microsoft Store'da aç"), |_, _| open_url(STORE_PAGE)))
-            .into_any_element(),
-        State::StoreUpdate => button("upd-store", p, t!("Microsoft Store'da aç"), |_, _| open_url(STORE_PAGE)),
-        // Looking again stays possible here too: a release that came out after the download is taken instead, so the one restart
-        // lands on the newest version (the user, 2026-12-08: "there is no button to check again once a new version was found")
-        State::Ready(_) => h_flex()
-            .gap_2()
-            .child(button("upd-again", p, t!("Yeniden denetle"), |window, cx| {
-                check_updates_now(cx);
-                window.refresh();
-            }))
-            .child(button("upd-restart", p, t!("Yeniden başlat ve güncelle"), |_, cx| {
-                crate::installer::restart_to_update_saving(cx);
-            }))
-            .into_any_element(),
-        // (found while "Download updates automatically" is off: downloaded only when asked). Looking again stays possible: a newer
-        // release may have come out since (discussion 675: the card kept offering 1.0.5 while 1.0.6 was out)
-        State::Available(_) => h_flex()
-            .gap_2()
-            .child(button("upd-again", p, t!("Yeniden denetle"), |window, cx| {
-                check_updates_now(cx);
-                window.refresh();
-            }))
-            .child(button("upd-download", p, t!("İndir"), |window, cx| {
-                download_update_now(cx);
-                window.refresh();
-            }))
-            .into_any_element(),
-        State::Checking | State::Downloading(..) | State::Preparing(_) => div().into_any_element(),
-        _ => button("upd-check", p, t!("Güncellemeleri denetle"), |window, cx| {
-            check_updates_now(cx);
-            window.refresh();
-        }),
-    };
-    let _ = s;
-    let icon = match state {
-        State::Available(_) | State::Downloading(..) | State::Preparing(_) => L::Download,
-        State::Ready(_) => L::CircleCheck,
-        _ => L::RefreshCw,
-    };
-    // behind the row: a light sweeping while checking, a bar filling while downloading, full when done
-    let tint = p.accent;
-    let layer = match state {
-        // The sweep runs at the display's rate: drawn at the slow redraw's pace it stuttered at about 5 frames a second (user,
-        // 2026-12-04). It asks for frames only while the card is on screen.
-        // preparing has no percent of its own: the same sweep as checking, so the card is
-        // visibly working instead of standing at a percent (issue 3319)
-        State::Checking | State::Preparing(_) => Some(
-            glow(tint, 0.22)
-                .w(relative(0.3))
-                .with_animation(
-                    "upd-sweep",
-                    Animation::new(std::time::Duration::from_millis(1200)).repeat().with_easing(ease_in_out),
-                    |el, t| el.left(relative(-0.3 + 1.3 * t)),
-                )
-                .into_any_element(),
-        ),
-        State::Downloading(_, pct) => Some(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .w(relative(pct as f32 / 100.0))
-                .overflow_hidden()
-                .bg(tint.opacity(0.18))
-                .child(
-                    // a soft highlight running along the filled part, at the display's rate: it asks for frames only while the card
-                    // is on screen (a hidden or closed Settings window draws nothing)
-                    glow(tint, 0.2).w(px(120.)).with_animation(
-                        "upd-run",
-                        Animation::new(std::time::Duration::from_millis(1000)).repeat(),
-                        |el, t| el.left(relative(-0.2 + 1.2 * t)),
-                    ),
-                )
-                .into_any_element(),
-        ),
-        State::Ready(_) => Some(div().absolute().inset_0().bg(tint.opacity(0.14)).into_any_element()),
-        _ => None,
-    };
-    shell(p)
-        .relative()
-        .overflow_hidden()
-        .when(matches!(state, State::Ready(_)), |d| d.border_color(tint.opacity(0.6)))
-        .children(layer)
-        .child(card_body(p, icon, t!("Güncellemeler").into(), Some(text.into()), Some(control)))
-        .into_any_element()
+fn update_card(p: &Palette, _s: &Settings) -> AnyElement {
+    card(p, L::RefreshCw, t!("Güncellemeler"),
+        Some(t!("Bu kopya kurulum programıyla kurulmadı: güncellemeleri GitHub'dan indirin.")),
+        button("upd-web", p, t!("Güncellemeleri denetle"), |_, _| open_url(RELEASES_URL)))
 }
 
 /// A soft band of light: transparent at both edges, `alpha` in the middle.
@@ -9740,7 +9573,7 @@ pub(crate) const DISCORD_URL: &str = "https://discord.gg/rustyfiles";
 pub(crate) const SOURCEFORGE_REVIEW_URL: &str = "https://sourceforge.net/projects/rustyfiles/reviews/";
 pub(crate) const STORE_REVIEW_URL: &str = "ms-windows-store://review/?ProductId=9N240DPGLG00";
 const REDDIT_URL: &str = "https://www.reddit.com/r/rustyfilesapp/";
-const ISSUES_URL: &str = "https://github.com/gelenmedya/rustyfiles/issues/new";
+const ISSUES_URL: &str = "https://github.com/badung2/rustyfiles/issues/new";
 const IDEAS_URL: &str = "https://github.com/gelenmedya/rustyfiles/discussions/categories/ideas";
 
 /// The bug form on GitHub with what a reporter rarely writes and we always ask for filled in: the version and build, and the
@@ -9789,30 +9622,11 @@ fn query_value(v: &str) -> String {
     }
     out
 }
-const RELEASES_URL: &str = "https://github.com/gelenmedya/rustyfiles/releases";
+pub(crate) const RELEASES_URL: &str = "https://github.com/badung2/rustyfiles/releases";
 
-/// The About page's top: the logo beside the name (the brand wordmark, as on rustyfiles.com and the speed test card), drawn once per
-/// theme at twice its size so it stays sharp up to 200 % scaling.
+/// Show the localized product name in native UI text, not the upstream wordmark.
 fn about_wordmark(p: &Palette) -> AnyElement {
-    use std::sync::{Arc, Mutex};
-    static DRAWN: Mutex<[Option<Arc<gpui::RenderImage>>; 2]> = Mutex::new([None, None]);
-    const HEIGHT: f32 = 44.0;
-    let ink = if p.dark { crate::brand::WORDMARK_INK } else { "#1b1a1f" };
-    let image = {
-        let mut drawn = DRAWN.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = &mut drawn[p.dark as usize];
-        if slot.is_none() {
-            *slot = crate::brand::wordmark_image((HEIGHT * 2.0) as u32, ink);
-        }
-        slot.clone()
-    };
-    let Some(image) = image else { return div().into_any_element() };
-    div()
-        .px_1()
-        .pt_2()
-        .pb_3()
-        .child(gpui::img(image).h(px(HEIGHT)).w(px(HEIGHT * crate::brand::wordmark_aspect())))
-        .into_any_element()
+    div().px_1().pt_2().pb_3().text_size(px(32.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::brand::display_name()).into_any_element()
 }
 
 fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
@@ -9825,10 +9639,11 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         card(
             p,
             L::FolderOpen,
-            "rustyfiles",
+            crate::brand::display_name(),
             Some(&version),
-            button("copy-ver", p, t!("Kopyala"), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(format!("rustyfiles {ver}")))),
+            button("copy-ver", p, t!("Kopyala"), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(format!("{} {ver}", crate::brand::display_name())))),
         ),
+        div().px_1().text_xs().text_color(p.text_secondary).child("Based on rustyfiles by Özer Güzel (gelenmedya) · MIT").into_any_element(),
         section(p, "GitHub"),
         link_row(p, "gh-star", L::Star, t!("GitHub'da yıldız ver"), Some(t!("rustyfiles işinize yarıyorsa başkalarının da bulmasına yardım eder.")), |_, _| open_url(REPO_URL)),
         link_row(p, "coffee", L::Coffee, t!("Geliştiriciye bir kahve ısmarla"), Some(t!("rustyfiles'ı tek başıma geliştiriyorum; her destek, devam etmeme yardım eder.")), |_, _| open_url(crate::installer::DONATE)),
@@ -9903,41 +9718,6 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     // looked for the update channel under General and Advanced; About was the one place they did not look
     part_at(v.len(), Sub::Updates);
     v.push(update_card(p, &s));
-    // the Store edition is updated by the Store: the switches for our own updates have nothing to switch there
-    let own_updates: Vec<AnyElement> = if rf_win::package::is_packaged() {
-        Vec::new()
-    } else {
-        vec![
-        card(
-            p,
-            L::Download,
-            t!("Güncellemeleri kendiliğinden denetle ve indir"),
-            Some(t!("Arka planda denetlenir ve indirilir; bir sonraki açılışta uygulanır.")),
-            sw("auto-upd", p, s.auto_update, |s, v| s.auto_update = v),
-        ),
-        card(
-            p,
-            L::Sparkles,
-            t!("Güncelleme kanalı"),
-            Some(if crate::installer::is_beta(env!("CARGO_PKG_VERSION")) && s.beta_updates == crate::settings::UpdateChannel::Stable {
-                t!("Bu kopya bir test sürümüdür: kanal Kararlı olsa da kendi kanalının sonraki sürümlerini alır, kararlı sürüm çıkınca ona geçer.")
-            } else {
-                t!("Kararlı yalnızca yayınlanan sürümleri alır, Canary betaları da, Nightly günlük yapıları da (bozulabilirler). Kararlı'ya dönünce, bir sonraki kararlı sürüm çıkana kadar şimdiki kanalın güncellemeleri gelmeye devam eder.")
-            }),
-            update_channel_control(p, &s),
-        ),
-        ]
-    };
-    v.extend(own_updates);
-    v.push(skipped_update_card(p, &s));
-    // The "What's new" tab after an update: its switch (on by default), and a row that opens the page of this version again when it has one
-    v.push(card(
-        p,
-        L::Sparkles,
-        t!("Güncellemeden sonra yenilikleri göster"),
-        Some(t!("Güncellemeden sonra açılan ilk pencerede, yeni sürümün getirdiklerini anlatan bir sekme bir kez açılır.")),
-        sw("whats-new", p, s.show_whats_new, |s, v| s.show_whats_new = v),
-    ));
     // About and help › Help and tips (design 1.12): what's new in this version and the folder of the log and the settings, after
     // Quick setup and the tips
     part_at(v.len(), Sub::GeneralStartup);

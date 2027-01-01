@@ -1,3 +1,11 @@
+# BD Explorer / BD 탐색기
+
+A separate Windows-focused fork of [rustyfiles](https://github.com/gelenmedya/rustyfiles) by Özer Güzel (gelenmedya). The original MIT [LICENSE](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md) remain in this repository.
+
+The fork uses its own application/configuration identity (`bd-explorer-rf`) and the locally installed Windows File Explorer icon at runtime. No Microsoft icon assets are redistributed. The original updater is disabled until this fork has its own release configuration.
+
+---
+
 <p align="center">
   <b>English</b> ·
   <a href="docs/readme/README.zh-CN.md">简体中文</a> ·

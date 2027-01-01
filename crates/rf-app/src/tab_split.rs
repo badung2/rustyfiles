@@ -177,7 +177,7 @@ impl Workspace {
 
     /// Whether tab `i` can have two panes: Settings and the Open / Save window stay single, as in `toggle_dual_pane`.
     fn can_split(&self, i: usize, cx: &App) -> bool {
-        self.tabs.get(i).is_some_and(|t| dual_pane_allowed(self.picker.is_some(), matches!(t.left.read(cx).location(), Location::Settings)))
+        self.tabs.get(i).is_some_and(|t| dual_pane_allowed(self.picker.is_some(), matches!(t.left.read(cx).location(), Location::Settings | Location::TaskManager)))
     }
 
     /// Whether tab `i` can become a pane of another tab: one that has two panes itself cannot.
@@ -195,7 +195,7 @@ impl Workspace {
     pub(super) fn split_with_tab(&mut self, ix: usize, to: TabSplit, window: &mut Window, cx: &mut Context<Self>) {
         let TabSplit { partner, first } = to;
         // (the indexes are from the last move of the pointer: a tab may have closed since, its drive pulled out)
-        if ix == partner || ix >= self.tabs.len() || partner >= self.tabs.len() || self.tabs[ix].right.is_some() {
+        if ix == partner || !self.can_be_pane(ix, cx) || !self.can_split(partner, cx) {
             return;
         }
         let dragged = self.tabs.remove(ix).left;
@@ -206,7 +206,7 @@ impl Workspace {
     /// A tab of another window, showing `loc`, was let go of over an edge of this one: it becomes a pane here. As a tab does that goes to
     /// another window, it opens its folder anew. Where it cannot be a pane any more, it becomes a tab, so it is never lost.
     pub(super) fn split_with_place(&mut self, loc: Location, to: TabSplit, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_split(to.partner, cx) {
+        if matches!(loc, Location::TaskManager) || !self.can_split(to.partner, cx) {
             return self.open_tab(loc, window, cx);
         }
         let view = self.new_view(loc, window, cx);

@@ -202,9 +202,9 @@ pub fn color(c: u32) -> Hsla {
     rgb(c).into()
 }
 
-/// Color of the first defined tag assigned to `path`, if any.
-pub fn first_color(path: &std::path::Path, cx: &App) -> Option<Hsla> {
-    cx.global::<Tags>().0.first_color(path).map(color)
+/// BD Explorer keeps stored tag assignments but does not display tag badges.
+pub fn first_color(_path: &std::path::Path, _cx: &App) -> Option<Hsla> {
+    None
 }
 
 /// Colored badge dot placed at the top-right corner of a `relative()` folder icon container.

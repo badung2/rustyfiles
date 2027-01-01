@@ -198,6 +198,7 @@ mod run_names;
 mod settings_rows;
 mod search_kinds;
 mod search_pipe;
+mod source_search;
 mod hotkey_field;
 mod recycle_groups;
 mod recycle_settings_view;
@@ -419,9 +420,9 @@ pub(crate) fn file_dialogs_turned_off_by_hand() -> bool {
 pub(crate) fn dialog_registration(mode: DialogReg) -> anyhow::Result<bool> {
     use rf_win::dialog_reg as reg;
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow::anyhow!("no LOCALAPPDATA"))?);
-    let root = local.join("rustyfiles-dialog");
+    let root = local.join("bd-explorer-rf-dialog");
     // (where it was until 1.3.5-beta.2)
-    let former = local.join("rustyfiles").join("dialog");
+    let former = local.join("bd-explorer-rf").join("dialog");
     // nothing of ours registered and no copies kept: nothing to follow, and no folder is made (issue 657: the portable copy made
     // %LocalAppData%\rustyfiles at every start)
     if mode == DialogReg::Follow && !root.exists() && !former.exists() && !reg::any_ours(reg::CLASSES) {
@@ -429,7 +430,7 @@ pub(crate) fn dialog_registration(mode: DialogReg) -> anyhow::Result<bool> {
     }
     let _ = std::fs::create_dir_all(&root);
     // (the DLL writes its log here, and makes no folder of its own in the user's profile)
-    let _ = std::fs::create_dir_all(local.join("rustyfiles"));
+    let _ = std::fs::create_dir_all(local.join("bd-explorer-rf"));
     let _lock = FileLock::take(&root.join(".lock"));
     let dll = if mode == DialogReg::Enable || reg::any_ours(reg::CLASSES) { dialog_copy(&root) } else { None };
     let mut changed = match (mode, &dll) {
@@ -437,7 +438,7 @@ pub(crate) fn dialog_registration(mode: DialogReg) -> anyhow::Result<bool> {
             reg::enable(dll, reg::CLASSES)?;
             true
         }
-        (DialogReg::Enable, None) => anyhow::bail!("{} could not be copied from next to rustyfiles.exe", reg::DLL_NAME),
+        (DialogReg::Enable, None) => anyhow::bail!("{} could not be copied from next to bd-explorer-rf.exe", reg::DLL_NAME),
         (DialogReg::Follow, Some(dll)) => reg::point_to(dll, reg::CLASSES),
         (DialogReg::Follow, None) => false,
     };
@@ -514,29 +515,29 @@ mod dialog_copy_tests {
 
         // First install lands at the stable path.
         std::fs::write(&src, b"old-dll").unwrap();
-        let first = super::stage_dialog_dll(&root, &src, r"C:\rf-1\rustyfiles.exe").unwrap();
+        let first = super::stage_dialog_dll(&root, &src, r"C:\rf-1\bd-explorer-rf.exe").unwrap();
         let stable = root.join(rf_win::dialog_reg::DLL_NAME);
         assert_eq!(std::path::PathBuf::from(&first), stable);
         assert_eq!(std::fs::read(&stable).unwrap(), b"old-dll");
-        assert_eq!(std::fs::read_to_string(root.join("rustyfiles-exe.txt")).unwrap(), r"C:\rf-1\rustyfiles.exe");
+        assert_eq!(std::fs::read_to_string(root.join("rustyfiles-exe.txt")).unwrap(), r"C:\rf-1\bd-explorer-rf.exe");
 
         // Hold the stable DLL the way the Windows loader does (read + delete share, so rename still works).
         let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 4).open(&stable).unwrap();
 
         // Update replaces the stable path while retiring the loaded copy with its own sidecar.
         std::fs::write(&src, b"new-dll-v2").unwrap();
-        let second = super::stage_dialog_dll(&root, &src, r"C:\rf-2\rustyfiles.exe").unwrap();
+        let second = super::stage_dialog_dll(&root, &src, r"C:\rf-2\bd-explorer-rf.exe").unwrap();
         assert_eq!(second, first);
         assert_eq!(std::fs::read(&stable).unwrap(), b"new-dll-v2");
-        assert_eq!(std::fs::read_to_string(root.join("rustyfiles-exe.txt")).unwrap(), r"C:\rf-2\rustyfiles.exe");
+        assert_eq!(std::fs::read_to_string(root.join("rustyfiles-exe.txt")).unwrap(), r"C:\rf-2\bd-explorer-rf.exe");
 
         let retired: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         assert_eq!(retired.len(), 1);
         assert_eq!(std::fs::read(retired[0].join(rf_win::dialog_reg::DLL_NAME)).unwrap(), b"old-dll");
-        assert_eq!(std::fs::read_to_string(retired[0].join("rustyfiles-exe.txt")).unwrap(), r"C:\rf-1\rustyfiles.exe");
+        assert_eq!(std::fs::read_to_string(retired[0].join("rustyfiles-exe.txt")).unwrap(), r"C:\rf-1\bd-explorer-rf.exe");
 
         // Identical update does not retire another copy.
-        let third = super::stage_dialog_dll(&root, &src, r"C:\rf-2\rustyfiles.exe").unwrap();
+        let third = super::stage_dialog_dll(&root, &src, r"C:\rf-2\bd-explorer-rf.exe").unwrap();
         assert_eq!(third, first);
         let retired_after: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         assert_eq!(retired_after.len(), 1);
@@ -562,15 +563,15 @@ mod dialog_copy_tests {
 
         std::fs::write(&src, b"old-dll").unwrap();
         let stable = root.join(rf_win::dialog_reg::DLL_NAME);
-        assert!(super::stage_dialog_dll(&root, &src, r"C:\rf-1\rustyfiles.exe").is_some());
+        assert!(super::stage_dialog_dll(&root, &src, r"C:\rf-1\bd-explorer-rf.exe").is_some());
 
         // Lock without delete sharing so renaming the stable DLL fails.
         let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&stable).unwrap();
         std::fs::write(&src, b"new-dll-v2").unwrap();
-        let fallback = std::path::PathBuf::from(super::stage_dialog_dll(&root, &src, r"C:\rf-2\rustyfiles.exe").unwrap());
+        let fallback = std::path::PathBuf::from(super::stage_dialog_dll(&root, &src, r"C:\rf-2\bd-explorer-rf.exe").unwrap());
         assert_ne!(fallback, stable);
         assert_eq!(std::fs::read(&fallback).unwrap(), b"new-dll-v2");
-        assert_eq!(std::fs::read_to_string(fallback.with_file_name("rustyfiles-exe.txt")).unwrap(), r"C:\rf-2\rustyfiles.exe");
+        assert_eq!(std::fs::read_to_string(fallback.with_file_name("rustyfiles-exe.txt")).unwrap(), r"C:\rf-2\bd-explorer-rf.exe");
 
         drop(held);
         let _ = std::fs::remove_dir_all(&root);
@@ -584,7 +585,7 @@ mod dialog_copy_tests {
 fn store_leaves_something() -> bool {
     let helper = std::env::var_os("ProgramW6432")
         .or_else(|| std::env::var_os("ProgramFiles"))
-        .is_some_and(|pf| std::path::Path::new(&pf).join(r"rustyfiles-helper\rustyfiles-elevated.exe").exists());
+        .is_some_and(|pf| std::path::Path::new(&pf).join(r"bd-explorer-rf-helper\bd-explorer-rf-elevated.exe").exists());
     let autohide = crate::settings::path().and_then(|p| p.parent().map(|d| d.join(rf_win::taskbar_autohide::NOTE_FILE))).is_some_and(|n| n.exists());
     rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES)
         || rf_win::dialog_reg::any_ours(rf_win::dialog_reg::CLASSES)
@@ -855,7 +856,7 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     let s = cx.global::<settings::Settings>().clone();
     log::info!("main services activated (catch_explorer_windows={})", s.catch_explorer_windows);
     background::sync_explorer_catch(s.catch_explorer_windows);
-    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() || std::env::var_os("RUSTYFILES_STATE_API").is_some() {
+    if std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_none() || std::env::var_os("RUSTYFILES_STATE_API").is_some() {
         state_api::apply(s.state_api, cx);
     }
     dock::control::start_if_wanted(&s);
@@ -1718,7 +1719,7 @@ pub fn main() {
     // rustyfiles is this session's shell but its guard is gone (an update ends it): started again first (see `shell::lost_guard`).
     // Only a start the user means (Velopack starts the app with no argument): never the background start, which a guard (or
     // Explorer) makes, and never a test copy.
-    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && shell::lost_guard::looks_at_start(std::env::args().nth(1).as_deref()) {
+    if std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_none() && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && shell::lost_guard::looks_at_start(std::env::args().nth(1).as_deref()) {
         std::thread::spawn(shell::lost_guard::restart_if_lost);
     }
 
@@ -1910,14 +1911,14 @@ pub fn main() {
         }
     }
     // Cache the registry state for the settings page (read once, off the hot path).
-    // A picker started for another app's Open/Save (--pick) only reads: whichever rustyfiles.exe
+    // A picker started for another app's Open/Save (--pick) only reads: whichever bd-explorer-rf.exe
     // the dialog DLL started (a test build too) must not re-point the user's registrations.
     // The dock is a side process that only reads: it neither re-points the registrations nor cleans the main app's temp copies.
     // (nor from the switcher preview, a try-out of one window: it re-points nothing in the registry, config directory or not)
     // (nor from a portable copy while the installed one is there: those registrations are the installed copy's, discussion 1208)
     let portable_beside_installed = rf_win::portable::data_dir().is_some()
-        && std::env::var_os("LOCALAPPDATA").is_some_and(|d| std::path::Path::new(&d).join(r"rustyfiles\current\rustyfiles.exe").is_file());
-    let registers = pick.is_none() && !dock && !switcher_preview && std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() && !portable_beside_installed;
+        && std::env::var_os("LOCALAPPDATA").is_some_and(|d| std::path::Path::new(&d).join(r"bd-explorer-rf\current\bd-explorer-rf.exe").is_file());
+    let registers = pick.is_none() && !dock && !switcher_preview && std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_none() && !portable_beside_installed;
     let _ = std::thread::Builder::new().name("rf-start-checks".into()).spawn(move || {
         // copies opened/copied out of archives days ago, and drops from archivers a transfer never finished with
         if !dock {
@@ -1966,7 +1967,7 @@ pub fn main() {
         }
     });
 
-    // more folders on the command line (`rustyfiles.exe "C:\My Pictures" "D:\My Videos"`): each one a tab of the same window, after the
+    // more folders on the command line (`bd-explorer-rf.exe "C:\My Pictures" "D:\My Videos"`): each one a tab of the same window, after the
     // first (issue 125). Only plain folders that are there (one that is gone is passed over without a word), after a first argument that
     // was one too.
     let more_folders: Vec<String> = if matches!(start, Some(Location::Path(_))) && select.is_none() {
@@ -2018,7 +2019,7 @@ pub fn main() {
         Some(Location::RecycleBin) => "shell:RecycleBinFolder".to_string(),
         Some(Location::Shell { parsing, .. }) => format!("{}{parsing}", workspace::SHELL_PREFIX),
         // a search link goes on to the running window as a search link
-        Some(Location::Search { root, query }) => {
+        Some(Location::Search { root, query, .. }) => {
             let enc = |s: &str| s.replace('%', "%25").replace('&', "%26");
             format!("search-ms:query={}&crumb=location:{}", enc(query), enc(&root.to_string_lossy()))
         }

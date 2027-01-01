@@ -32,6 +32,10 @@ fn utf8_valid_prefix(b: &[u8]) -> bool {
 
 /// Kodlama ve BOM uzunluğu.
 pub fn detect(head: &[u8]) -> (&'static Encoding, usize) {
+    detect_with_hint(head, *LOCALE_TLD.read())
+}
+
+fn detect_with_hint(head: &[u8], tld: Option<&[u8]>) -> (&'static Encoding, usize) {
     if let Some((enc, bom)) = Encoding::for_bom(head) {
         return (enc, bom);
     }
@@ -50,7 +54,7 @@ pub fn detect(head: &[u8]) -> (&'static Encoding, usize) {
     if utf8_valid_prefix(head) {
         return (UTF_8, 0);
     }
-    (guess(head), 0)
+    (guess_with_hint(head, tld), 0)
 }
 
 /// Whether a whole file is in an old code page although only its last letters are no UTF-8 ("araç", whose "ç" looks like a letter
@@ -61,19 +65,42 @@ fn old_end(bytes: &[u8]) -> bool {
 
 /// The old code page `bytes` are most likely in.
 fn guess(bytes: &[u8]) -> &'static Encoding {
+    guess_with_hint(bytes, *LOCALE_TLD.read())
+}
+
+fn guess_with_hint(bytes: &[u8], tld: Option<&[u8]>) -> &'static Encoding {
     let mut d = chardetng::EncodingDetector::new();
     d.feed(bytes, true);
-    d.guess(*LOCALE_TLD.read(), true)
+    d.guess(tld, true)
+}
+
+pub fn looks_like_text(head: &[u8]) -> bool {
+    let plain = |b: u8| b >= 32 || matches!(b, b'\t' | b'\n' | b'\x0c' | b'\r' | b'\x1b');
+    if head.iter().all(|&b| plain(b)) {
+        return true;
+    }
+    let (enc, bom) = detect(head);
+    if enc == UTF_16BE || enc == UTF_16LE {
+        return head[bom..].chunks_exact(2).all(|b| {
+            let n = if enc == UTF_16LE { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) };
+            n >= 32 || matches!(n, 9 | 10 | 12 | 13 | 27)
+        });
+    }
+    false
 }
 
 /// Baytları tanınan kodlamayla çözer.
 pub fn detect_and_decode(bytes: &[u8]) -> (String, &'static str) {
+    detect_and_decode_with_hint(bytes, *LOCALE_TLD.read())
+}
+
+pub fn detect_and_decode_with_hint(bytes: &[u8], tld: Option<&[u8]>) -> (String, &'static str) {
     let head = &bytes[..bytes.len().min(SNIFF)];
-    let (mut enc, bom) = detect(head);
+    let (mut enc, bom) = detect_with_hint(head, tld);
     // A beginning in plain English letters is right in every code page, so it says nothing about the letters further on: an old log
     // or subtitle whose first "ş" came late showed a � for each of them.
     if head.len() < bytes.len() && head.is_ascii() && enc == UTF_8 && std::str::from_utf8(bytes).is_err() || head.len() == bytes.len() && old_end(bytes) {
-        enc = guess(bytes);
+        enc = guess_with_hint(bytes, tld);
     }
     let (s, _) = enc.decode_without_bom_handling(&bytes[bom..]);
     (s.into_owned(), enc.name())

@@ -68,7 +68,7 @@ static ICON_FILE: Mutex<String> = Mutex::new(String::new());
 /// The program's icon resource the tray shows when no icon file is set: 1 is rustyfiles', 2 DirectLook's (rf-app rustyfiles.rc).
 static ICON_RESOURCE: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
 
-/// Which of the program's icon resources the tray shows (DirectLook, which runs in rustyfiles.exe, shows its own: 2).
+/// Which of the program's icon resources the tray shows (DirectLook, which runs in bd-explorer-rf.exe, shows its own: 2).
 pub fn set_icon_resource(id: u16) {
     ICON_RESOURCE.store(id, std::sync::atomic::Ordering::Relaxed);
 }
@@ -170,7 +170,10 @@ fn copy_into(dst: &mut [u16], s: &str) {
 
 fn app_icon() -> HICON {
     unsafe {
-        let file = ICON_FILE.lock().clone();
+        let mut file = ICON_FILE.lock().clone();
+        if file.is_empty() && ICON_RESOURCE.load(std::sync::atomic::Ordering::Relaxed) == 1 {
+            file = crate::app_icon::explorer_icon_path().unwrap_or_default();
+        }
         // (one that cannot be read: the program's own)
         if let Some(icon) = (!file.is_empty()).then(|| crate::app_icon::load_window_icon(Some(&file), GetSystemMetrics(SM_CXSMICON))).flatten() {
             return icon;

@@ -1655,10 +1655,10 @@ pub(crate) fn place_of(field: &str) -> Option<&'static Place> {
 }
 
 /// What the row's "Copy link" copies (design 4.13, M31): the command line that opens the setting's page at its row,
-/// `rustyfiles.exe --settings=dock/dock#dock_autohide`. `None` for a field with no page.
+/// `bd-explorer-rf.exe --settings=dock/dock#dock_autohide`. `None` for a field with no page.
 pub(crate) fn link_of(field: &str) -> Option<String> {
     let page = place_of(field)?.page?;
-    Some(format!("rustyfiles.exe --settings={}#{field}", page.address()))
+    Some(format!("bd-explorer-rf.exe --settings={}#{field}", page.address()))
 }
 
 // ---------------------------------------------------------------- the trail of the redesign's renames and moves (design 4.14, M31)
@@ -2041,7 +2041,7 @@ impl Knob {
         for pl in PLACEMENT.iter().filter(|pl| matches!(pl.role, Role::Hero | Role::Top | Role::Child)) {
             let Some(page) = pl.page else { continue };
             let link = link_of(pl.field).unwrap();
-            let arg = link.strip_prefix("rustyfiles.exe --settings=").expect("the command line");
+            let arg = link.strip_prefix("bd-explorer-rf.exe --settings=").expect("the command line");
             for arg in [arg.to_string(), arg.replacen(page.address(), &page.address().to_uppercase(), 1)] {
                 let target = crate::settings_nav::place_from_arg(&arg);
                 assert_eq!(target.place.and_then(|p| p.sub), Some(crate::settings_nav::drawn_on(page)), "{link}");

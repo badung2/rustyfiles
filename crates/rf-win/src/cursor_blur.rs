@@ -1,6 +1,6 @@
 //! Pointer motion blur: fading copies of the pointer's own picture along its recent path while the mouse moves fast, on every screen
 //! and over every program (the design: notes/design/2026-12-13-imlec-bulanikligi.md). It runs in a helper process of its own,
-//! `rustyfiles.exe --cursor-blur`, which rf-app's `cursor_blur` starts, feeds and watches: a crash or a hang here takes only the effect
+//! `bd-explorer-rf.exe --cursor-blur`, which rf-app's `cursor_blur` starts, feeds and watches: a crash or a hang here takes only the effect
 //! away, never the Dock or a file window.
 //!
 //! WHAT IT NEVER DOES. It never touches the real pointer (no SetSystemCursor, no hiding it, no scheme change: the user asked that the
@@ -18,7 +18,7 @@
 //!
 //! The pure parts (settings line, speed threshold, trail, layout, blending) are at the top and tested; the Win32 parts below them.
 
-/// The helper's argument: `rustyfiles.exe --cursor-blur`.
+/// The helper's argument: `bd-explorer-rf.exe --cursor-blur`.
 pub const ARG: &str = "--cursor-blur";
 
 /// At most this many copies a frame, however long the trail (the cost ceiling of one frame).

@@ -7,6 +7,11 @@ use std::sync::Arc;
 
 use gpui::RenderImage;
 
+/// The fork's product name follows the active interface language.
+pub fn display_name() -> &'static str {
+    if crate::i18n::active().code().eq_ignore_ascii_case("ko-KR") { "BD 탐색기" } else { "BD Explorer" }
+}
+
 /// The wordmark's SVG: ink `#f2f0ec` for "rusty", ember for "files" and the logo's own colours.
 pub const WORDMARK: &str = include_str!("../assets/rustyfiles-wordmark.svg");
 

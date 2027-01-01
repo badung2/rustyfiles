@@ -2,7 +2,7 @@
 //!
 //! WHY (the user's PC, 2026-12-11, rustyfiles as the shell): applying an update ends every process that runs from the install
 //! folder. That is Velopack's rule, and it ends rf-shellguard too, which is the session's shell. Velopack then starts only
-//! rustyfiles.exe again, with no argument. The session was left with no shell. The main app saw no dock and started its own
+//! bd-explorer-rf.exe again, with no argument. The session was left with no shell. The main app saw no dock and started its own
 //! beside-Explorer dock. A guard started by hand afterwards had its shell host meet that dock, leave to it twice, and fall back to
 //! Explorer with the Shell value deleted. So the process Velopack starts last (this one, the main app) starts the guard again,
 //! before it does anything else, and the dock is left to the guard's host (`dock::control::sync_process`).

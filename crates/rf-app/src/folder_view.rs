@@ -20,7 +20,7 @@ use rf_ui::input::InputState;
 use gpui::*;
 use rf_core::entry::Filter;
 use rf_core::history::is_library_file;
-use rf_core::{Entry, History, Location, SortDir, SortKey, SortSpec, SortThen, format};
+use rf_core::{Entry, History, Location, SearchKind, SortDir, SortKey, SortSpec, SortThen, format};
 use rf_ui::size::{RenameSize, rename_frame, row_rename_frame};
 use rf_ui::tokens::input::RENAME_SLOT;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
@@ -284,6 +284,11 @@ impl GroupBy {
     fn needs_extra(self) -> bool {
         matches!(self, GroupBy::Tag | GroupBy::Folder | GroupBy::Property)
     }
+}
+
+/// A previously saved sort by a hidden tag is displayed as a normal name sort.
+pub(crate) fn visible_sort_key(key: SortKey) -> SortKey {
+    if key == SortKey::Tag { SortKey::Name } else { key }
 }
 
 const MONTHS: [&str; 12] = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
@@ -1758,6 +1763,7 @@ enum Msg {
     View(View),
     /// Search hits: entries plus their parent folders.
     Hits(Vec<Entry>, Vec<Arc<std::path::Path>>),
+    SourceHits(Vec<Entry>, Vec<Arc<Path>>, Vec<usize>),
     /// Shell folder items (a phone, Network…): entries plus what the shell knows about each.
     Shell(Vec<Entry>, Vec<rf_win::shellfolder::ShellChild>),
     /// The last list of a slow shell folder (Network), shown while it is listed again: items the new listing does not find go once it
@@ -1791,6 +1797,7 @@ pub(crate) enum SearchStage {
     WindowsSilent,
     /// The disk is walked (no index covers the folder).
     Walk,
+    Content,
 }
 
 impl SearchStage {
@@ -1800,6 +1807,7 @@ impl SearchStage {
             SearchStage::Windows => crate::t!("Windows Search'e soruluyor…"),
             SearchStage::WindowsSilent => crate::t!("Windows Search cevap vermedi, disk taranıyor…"),
             SearchStage::Walk => crate::t!("Disk taranıyor…"),
+            SearchStage::Content => crate::t!("Dosya içerikleri aranıyor…"),
         }
     }
 }
@@ -2202,6 +2210,8 @@ pub struct FolderView {
     pub(crate) entries: Arc<Vec<Entry>>,
     /// Search mode only: parent folder of each entry (aligned with `entries`).
     parents: Vec<Arc<std::path::Path>>,
+    /// First matching line for each entry in a direct source search (aligned with entries).
+    source_lines: Vec<usize>,
     /// Tag view only: the paths the open tag listing was made from, so a tag change elsewhere reloads it (tail of PR #470).
     tag_paths: Vec<PathBuf>,
     /// Shell folders only: what the shell knows about each entry (aligned with `entries`).
@@ -2872,6 +2882,7 @@ impl FolderView {
             grouped_at: 0,
             cloud_cache: Default::default(),
             parents: Vec::new(),
+            source_lines: Vec::new(),
             tag_paths: Vec::new(),
             shell_items: Vec::new(),
             shell_kept: std::collections::HashSet::new(),
@@ -2886,12 +2897,12 @@ impl FolderView {
             search_stage: None,
             visible: Vec::new(),
             sort: SortSpec {
-                key: prefs.default_sort,
+                key: visible_sort_key(prefs.default_sort),
                 dir: if prefs.default_sort_desc { SortDir::Desc } else { SortDir::Asc },
                 dirs_first: folder_order(&prefs, prefs.default_sort_desc).0,
                 files_first: folder_order(&prefs, prefs.default_sort_desc).1,
             },
-            sort_then: SortThen::from_list(prefs.default_sort, &prefs.default_sort_then),
+            sort_then: SortThen::from_list(visible_sort_key(prefs.default_sort), &prefs.default_sort_then),
             group: GroupBy::None,
             collapsed: HashSet::new(),
             tag_snap: Default::default(),
@@ -3130,6 +3141,7 @@ impl FolderView {
             Location::Shell { .. } => L::Usb,
             Location::DiskUsage(_) => L::ChartPie,
             Location::Downloads => L::ArrowDownToLine,
+            Location::TaskManager => L::Activity,
             Location::WhatsNew => L::Sparkles,
             Location::Path(p) if rf_core::hyperdrive::is_cloud(p) => L::Cloud,
             Location::Path(p) if rf_win::network::server_root(p).is_some() => L::Server,
@@ -3231,6 +3243,12 @@ impl FolderView {
     }
 
     pub fn navigate(&mut self, to: Location, cx: &mut Context<Self>) {
+        if matches!(self.location(), Location::TaskManager) {
+            if !matches!(to, Location::TaskManager) {
+                cx.emit(FolderEvent::OpenInFrontTab(to));
+            }
+            return;
+        }
         // a pinned folder of a network share (Home's tile, a bookmark) is no path: the window connects the share first (issue 6358)
         #[cfg(target_os = "linux")]
         if let Some(address) = to.path().and_then(crate::workspace::network_pin::in_pin) {
@@ -4367,11 +4385,8 @@ impl FolderView {
         if this_pc_to_home(cx.global::<crate::settings::Settings>().this_pc_opens_home, self.location()) {
             self.history.replace_current(Location::Home);
         }
-        // A tag that was deleted (its row in the sidebar offers that, issue 4932), open at the moment or reached by Back: an empty page
-        // with no name would be shown
-        if let Location::Tag(id) = self.location()
-            && cx.global::<crate::tags::Tags>().0.def(*id).is_none()
-        {
+        // Legacy tag destinations are not exposed in BD Explorer. Keep the tag store itself intact.
+        if matches!(self.location(), Location::Tag(_)) {
             self.history.replace_current(Location::Home);
         }
         // The Downloads page is let go when the tab leaves it: it asks the add-on every 600 ms for
@@ -4835,6 +4850,7 @@ impl FolderView {
             self.grouped_at = 0;
             self.photo_aspects.clear();
             self.parents.clear();
+            self.source_lines.clear();
             self.shell_items.clear();
             self.shell_kept.clear();
             self.shell_kept_ix.clear();
@@ -5208,12 +5224,14 @@ impl FolderView {
                     let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
                 })
                 .ok();
-        } else if let Location::Search { root, query } = self.location().clone() {
+        } else if let Location::Search { root, query, kind } = self.location().clone() {
             let include_hidden = self.filter.show_hidden;
-            let use_index = cx.global::<crate::settings::Settings>().search_index;
+            let use_index = kind == SearchKind::Windows && cx.global::<crate::settings::Settings>().search_index;
             let max_results = cx.global::<crate::settings::Settings>().search_max_results.max(1);
             // "tag:Kırmızı" / "etiket:kırmızı": tagged items under this folder (Files' tag: query)
-            let tag_paths: Option<Vec<PathBuf>> = {
+            let tag_paths: Option<Vec<PathBuf>> = if kind == SearchKind::Content {
+                None
+            } else {
                 let lower = rf_core::entry::fold_case(&query);
                 lower.strip_prefix("tag:").or_else(|| lower.strip_prefix("etiket:")).map(|expr| {
                     // "tag:kırmızı AND iş", "tag:kırmızı OR mavi NOT bitti" (left to right)
@@ -5268,7 +5286,7 @@ impl FolderView {
                         return;
                     }
                     // inside an archive there is nothing on the disk to search: its entries are (issue 2993)
-                    if let Some((archive, inner)) = crate::archive_view::split(&root) {
+                    if kind != SearchKind::Content && let Some((archive, inner)) = crate::archive_view::split(&root) {
                         let (archive, inner) = crate::archive_view::resolved(archive, inner);
                         let matcher = rf_win::search::Matcher::new(&crate::search_kinds::expand(&query));
                         let r = crate::archive_view::search_inside(&archive, &inner, &root, &|n| matcher.is_match(n), max_results).map(|hits| {
@@ -5286,7 +5304,15 @@ impl FolderView {
                         if room == 0 {
                             break;
                         }
-                        match search_under(root, &query, include_hidden, use_index, room, &tx, &cancel) {
+                        let result = if kind == SearchKind::Content {
+                            let _ = tx.unbounded_send(Msg::Stage(SearchStage::Content));
+                            crate::source_search::search(root, &query, include_hidden, room, &cancel, |entries, parents, lines| {
+                                let _ = tx.unbounded_send(Msg::SourceHits(entries, parents, lines));
+                            })
+                        } else {
+                            search_under(root, &query, include_hidden, use_index, room, &tx, &cancel)
+                        };
+                        match result {
                             Some(Ok(n)) => total += n,
                             Some(Err(e)) => last_err = Some(e),
                             None => return,
@@ -5424,6 +5450,12 @@ impl FolderView {
                     Arc::make_mut(&mut self.entries).extend(es);
                     self.entries_gen += 1;
                     self.parents.extend(ps);
+                }
+                Msg::SourceHits(es, ps, lines) => {
+                    Arc::make_mut(&mut self.entries).extend(es);
+                    self.entries_gen += 1;
+                    self.parents.extend(ps);
+                    self.source_lines.extend(lines);
                 }
                 Msg::Shell(es, items) => {
                     let entries = Arc::make_mut(&mut self.entries);
@@ -5743,7 +5775,7 @@ impl FolderView {
                         if p.is_empty() { *p = b; } else { p.extend(b); }
                     }
                 }
-                Msg::Hits(..) | Msg::Shell(..) | Msg::ShellKept(..) | Msg::ShellName(_) | Msg::ShellTrail(_) | Msg::ShellAddress(_) | Msg::Stage(_) | Msg::LibrarySave(..) => {}
+                Msg::Hits(..) | Msg::SourceHits(..) | Msg::Shell(..) | Msg::ShellKept(..) | Msg::ShellName(_) | Msg::ShellTrail(_) | Msg::ShellAddress(_) | Msg::Stage(_) | Msg::LibrarySave(..) => {}
                 #[cfg(target_os = "linux")]
                 Msg::Mounted(at) => {
                     self.history.replace_current(Location::Path(at));
@@ -6215,6 +6247,7 @@ impl FolderView {
     }
 
     pub fn set_group(&mut self, g: GroupBy, cx: &mut Context<Self>) {
+        let g = if g == GroupBy::Tag { GroupBy::None } else { g };
         self.props_drop_group();
         self.group = g;
         // a grouping chosen in Photos is the user's own (issue 3848): None stays off on the way back in,
@@ -6561,12 +6594,12 @@ impl FolderView {
         let s = cx.global::<crate::settings::Settings>().clone();
         if s.sync_layout {
             if let Some(l) = crate::layouts::pinned(dir, cx) {
-                return SortSpec { key: l.sort, dir: if l.desc { SortDir::Desc } else { SortDir::Asc }, dirs_first: l.dirs_first, files_first: l.files_first };
+                return SortSpec { key: visible_sort_key(l.sort), dir: if l.desc { SortDir::Desc } else { SortDir::Asc }, dirs_first: l.dirs_first, files_first: l.files_first };
             }
             return self.sort;
         }
         let (l, _) = folder_layout_for(dir, &s, cx);
-        SortSpec { key: l.sort, dir: if l.desc { SortDir::Desc } else { SortDir::Asc }, dirs_first: l.dirs_first, files_first: l.files_first }
+        SortSpec { key: visible_sort_key(l.sort), dir: if l.desc { SortDir::Desc } else { SortDir::Asc }, dirs_first: l.dirs_first, files_first: l.files_first }
     }
 
     fn apply_layout_values(&mut self, l: crate::layouts::FolderLayout, adaptive: bool, cx: &mut Context<Self>) {
@@ -6582,13 +6615,16 @@ impl FolderView {
             5 => GridStyle::Photos,
             _ => GridStyle::Tiles,
         };
-        self.sort = SortSpec { key: l.sort, dir: if l.desc { SortDir::Desc } else { SortDir::Asc }, dirs_first: l.dirs_first, files_first: l.files_first };
+        self.sort = SortSpec { key: visible_sort_key(l.sort), dir: if l.desc { SortDir::Desc } else { SortDir::Asc }, dirs_first: l.dirs_first, files_first: l.files_first };
         // (a sort by tag or path has no further keys: its order is made from ranks)
         self.sort_then = if l.sort.needs_ranks() { SortThen::NONE } else { l.then };
         self.sorted_cache = None;
         self.row_size = l.row_size.min(ROW_SIZES.len() as u8 - 1);
         self.grid_size = l.grid_size.min(GRID_SIZES.len() as u8 - 1);
-        self.group = GroupBy::from_index(l.group);
+        self.group = match GroupBy::from_index(l.group) {
+            GroupBy::Tag => GroupBy::None,
+            group => group,
+        };
         self.photo_group = false;
         self.photo_group_off = l.photo_group_off;
         self.collapsed.clear();
@@ -6899,10 +6935,10 @@ impl FolderView {
 
     /// The search box while it is typed in: the results under `root` take the folder's place, and each further change takes the
     /// place of the one before, so Back leaves the search in one step. An empty `q` goes back to the folder.
-    pub fn live_search(&mut self, root: PathBuf, q: String, cx: &mut Context<Self>) {
+    pub fn live_search(&mut self, root: PathBuf, q: String, kind: SearchKind, cx: &mut Context<Self>) {
         let searching = matches!(self.location(), Location::Search { .. });
         let to = match q.is_empty() {
-            false => Location::Search { root, query: q },
+            false => Location::Search { root, query: q, kind },
             true if searching && !root.as_os_str().is_empty() => self.places.read(cx).searched(root),
             true => return,
         };
@@ -6925,6 +6961,7 @@ impl FolderView {
     }
 
     pub fn set_sort_spec(&mut self, spec: SortSpec, cx: &mut Context<Self>) {
+        let spec = SortSpec { key: visible_sort_key(spec.key), ..spec };
         // (choosing where the folders go changes neither the key nor the direction, and stands)
         let spec = if (spec.key, spec.dir) == (self.sort.key, self.sort.dir) { spec } else { folders_follow(spec, cx.global()) };
         // a list sorted by a property column follows a change of direction or folder order
@@ -8864,8 +8901,17 @@ impl FolderView {
         }
         let Some(&ei) = self.visible.get(vi) else { return };
         let path = self.path_of(ei);
+        let is_search = matches!(self.location(), Location::Search { .. });
+        let source = match (self.location(), self.source_lines.get(ei as usize)) {
+            (Location::Search { query, kind: SearchKind::Content, .. }, Some(&line)) if path.is_some() => {
+                Some(crate::hover_tip::SourceTip::new(query, line, self.cancel.clone()))
+            }
+            _ => None,
+        };
         let s = cx.global::<crate::settings::Settings>();
-        if s.item_hover_details && !crate::fluent_menu::is_open(cx) && !self.native_menu && !self.pointer_away && self.renaming.is_none() && !self.sync_icon_pointed(vi) {
+        if (source.is_some() || (!is_search && s.item_hover_details))
+            && !crate::fluent_menu::is_open(cx) && !self.native_menu && !self.pointer_away && self.renaming.is_none() && !self.sync_icon_pointed(vi)
+        {
             let entry = self.entries[ei as usize].clone();
             let folder_size = path.as_ref().filter(|_| entry.is_dir()).and_then(|p| self.hover_size_text(p, cx));
             let media: HoverMedia = path
@@ -8896,6 +8942,7 @@ impl FolderView {
             let measure = (entry.is_dir() && self.hover_measures(cx)).then(|| cx.entity().downgrade());
             let data = crate::hover_tip::ItemTipData {
                 measure,
+                source,
                 entry,
                 path: path.clone(),
                 folder_size,
@@ -8916,6 +8963,9 @@ impl FolderView {
                 display,
             };
             crate::hover_tip::hover(Some((key, data)), cx);
+        }
+        if is_search {
+            return;
         }
         let Some(path) = path else { return };
         if self.hover_detail_target.as_ref().is_some_and(|(target, _)| target == &path) {
@@ -9650,7 +9700,7 @@ impl FolderView {
         // Settings → "tc_keys", Total Commander's keys: Space marks or unmarks the item under the cursor (it stays), * marks all or
         // none, F3 is the preview (Space's, upstream). The list has the keyboard here, so a text box never gets these; a name being
         // typed ahead keeps its Space.
-        let tc_list = self.tc_on && !matches!(self.location(), Location::Home | Location::Settings | Location::DiskUsage(_) | Location::Downloads | Location::WhatsNew);
+        let tc_list = self.tc_on && !matches!(self.location(), Location::Home | Location::Settings | Location::DiskUsage(_) | Location::Downloads | Location::WhatsNew | Location::TaskManager);
         if tc_list && self.renaming.is_none() && !m.control && !m.alt && !m.platform {
             let typing = !self.typeahead.0.is_empty() && now.duration_since(self.typeahead.1) <= std::time::Duration::from_millis(900);
             let star = ev.keystroke.key_char.as_deref() == Some("*");
@@ -10512,7 +10562,7 @@ impl FolderView {
         let handle = match self.location() {
             // (the What's new page scrolls with the same handle: only the shown page's tab draws it)
             Location::Settings | Location::WhatsNew => self.settings_scroll.clone(),
-            Location::Home | Location::DiskUsage(_) | Location::Downloads | Location::RecycleBin => return,
+            Location::Home | Location::DiskUsage(_) | Location::Downloads | Location::RecycleBin | Location::TaskManager => return,
             _ if self.view_mode == ViewMode::Columns => return,
             _ => self.scroll.0.borrow().base_handle.clone(),
         };
@@ -11314,7 +11364,7 @@ impl FolderView {
         let modified = take(c.modified, w[0]);
         let kind = take(c.kind, f32::from(self.type_col_w(cx)));
         let git = take(c.git && self.git.is_some(), w[5]);
-        // (the tag column only where an item has a tag, as the Git column only inside a repository; not in shell folders, issue 1084)
+        // The legacy tag column is hidden even when enabled in previously saved settings.
         let tags = take(tags_col_shown(c.tags, self.is_search(), self.location().path().is_some(), self.auto_cols.tags_any), w[4]);
         let sync = take(cloud, w[6]);
         let created = take(c.created && !self.is_search(), w[1]);
@@ -11604,7 +11654,7 @@ impl FolderView {
         let name_grip = (!cx.global::<crate::settings::Settings>().name_column_fills && cut != Some(NAME_COL))
             .then(|| crate::rtl::at_leading_edge(grip(NAME_COL, cx), gpui::layout_rtl()));
         let vis = self.visible_cols(cx);
-        let (show_tags, show_git, show_sync) = (vis.tags, vis.git, vis.sync);
+        let (show_git, show_sync) = (vis.git, vis.sync);
         // columns that don't sort: plain label + resize handle
         let plain = |id: &'static str, label: &'static str, width: f32| {
             h_flex()
@@ -11715,9 +11765,6 @@ impl FolderView {
             .children({
                 // in the order the user dragged them to; a header is picked up and dropped on another one to take its place
                 let mut cells: Vec<(ColKey, Stateful<Div>)> = Vec::new();
-                if show_tags {
-                    cells.push((ColKey::Tags, self.sortx_header("h-tags", t!("Dosya etiketi"), w[4], SortKey::Tag, p, cx).child(handle(4, cx))));
-                }
                 if show_git {
                     cells.push((ColKey::Git, plain("h-git", t!("Git durumu"), w[5]).child(handle(5, cx))));
                 }
@@ -12098,7 +12145,7 @@ impl FolderView {
         let age_badge_h = (f32::from(row_h) - 4.).min(22.);
         let age_badge_text = px(f32::from(list_text).min(age_badge_h - 4.));
         let age_badge_w = px((f32::from(age_badge_text) * 4.2).max(56.));
-        let (col_tags, col_git, col_sync) = (vis.tags, vis.git, vis.sync);
+        let (col_git, col_sync) = (vis.git, vis.sync);
         // columns for Windows properties: None (and nothing else below runs) when the user has added none
         let prop_ctx = self.props_row_ctx(cx);
         // the marks of a compared split tab (Shift+F2)
@@ -12230,33 +12277,6 @@ impl FolderView {
                     (ColKey::commit(i), cell)
                 })
                 .collect();
-            let tag_cell = col_tags.then(|| {
-                let store = &cx.global::<crate::tags::Tags>().0;
-                let ids: Vec<u32> = self.path_of(ei).map(|path| store.tags_of(&path).to_vec()).unwrap_or_default();
-                let mut cell = h_flex().w(px(cw[4])).flex_shrink_0().px_2().gap_1().items_center().overflow_hidden().text_color(p.text_secondary);
-                // every tag with its name: only the first one's was written and the others were bare dots (issue 5034); what does not
-                // fit the column is cut by the cell
-                for id in &ids {
-                    if let Some(d) = store.def(*id) {
-                        cell = cell.child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(crate::tags::color(d.color)));
-                        cell = cell.child(Self::held_text(crate::i18n::td(&d.name), cx));
-                    }
-                }
-                cell
-            });
-            let tag_dots = (!col_tags).then_some(()).and(self.path_of(ei)).and_then(|path| {
-                let store = &cx.global::<crate::tags::Tags>().0;
-                let ids = store.tags_of(&path);
-                (!ids.is_empty()).then(|| {
-                    let mut row = h_flex().gap_0p5().flex_shrink_0();
-                    for id in ids {
-                        if let Some(d) = store.def(*id) {
-                            row = row.child(div().size(px(8.)).rounded_full().bg(crate::tags::color(d.color)));
-                        }
-                    }
-                    row
-                })
-            });
             // OneDrive & co.: icons only, as in Explorer's Status column, their text in the tooltip. A plain local item beside a sync
             // folder has no sync state and the cell stays blank (issue 2613).
             let sync_cell = col_sync.then(|| {
@@ -12437,7 +12457,6 @@ impl FolderView {
                         // (the badges leave their room to a rename box that has outgrown the column)
                         // encrypted: an archive member that needs a password, or an EFS file
                         .children((grow == 0. && e.attrs & rf_core::attrs::ENCRYPTED != 0).then(|| Icon::new(L::Lock).size(icon::XS).text_color(p.text_secondary)))
-                        .children(tag_dots.filter(|_| grow == 0.))
                         .children(git_badge.filter(|_| grow == 0.))
                         .children(compare_marks.as_ref().filter(|_| grow == 0.).and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi)))
                         // (not while the rename box is there: it took half the column with the box, which then showed only part
@@ -12465,7 +12484,6 @@ impl FolderView {
                 .children({
                     // in the order of the headers (dragged by the user)
                     let mut cells: Vec<(ColKey, AnyElement)> = Vec::new();
-                    cells.extend(tag_cell.map(|c| (ColKey::Tags, c.into_any_element())));
                     cells.extend(git_cell.map(|c| (ColKey::Git, c.into_any_element())));
                     cells.extend(sync_cell.map(|c| (ColKey::Sync, c.into_any_element())));
                     cells.extend(commit_cells);
@@ -13312,12 +13330,11 @@ impl FolderView {
             );
         }
 
-        const SECTIONS: [(&str, &str); 6] = [
+        const SECTIONS: [(&str, &str); 5] = [
             ("quick", "Hızlı Erişim"),
             ("drives", "Sürücüler"),
             ("devices", "Cihazlar"),
             ("network", "Ağ konumları"),
-            ("tags", "Etiketler"),
             ("recent", "Son kullanılanlar"),
         ];
         let section_items: Vec<Item> = SECTIONS
@@ -13387,11 +13404,6 @@ impl FolderView {
             .map(|r| (r.target.to_string_lossy().into_owned(), r.used_ms))
             .collect();
         let recent_off = places.recent_off;
-        // every tag with how many items carry it
-        let tags: Vec<(u32, String, u32, usize)> = {
-            let store = &cx.global::<crate::tags::Tags>().0;
-            store.defs.iter().map(|d| (d.id, d.name.clone(), d.color, store.paths_with(d.id).len())).collect()
-        };
         let home_selected = self.home_selected.clone();
         let home_probe_view = cx.entity();
         // a tile that a click selected (`home_tile_click`)
@@ -13782,29 +13794,6 @@ impl FolderView {
                             .child(div().flex_1().min_w_0().text_sm().overflow_hidden().text_ellipsis().whitespace_nowrap().when(crate::i18n::active().is_rtl(), |d| d.flex()).child(d.name)),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(loc.clone(), cx))),
-            );
-        }
-
-        let mut tag_grid = div().grid().grid_cols(tile_cols(avail, 140., 220., 12.)).gap_3();
-        let has_tags = !tags.is_empty() && shown("tags");
-        for (id, name, color, count) in tags {
-            tag_grid = tag_grid.child(
-                card(("home-tag", id as usize).into())
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(div().size(px(10.)).flex_shrink_0().rounded_full().bg(crate::tags::color(color)))
-                            .child(div().flex_1().min_w_0().text_sm().overflow_hidden().text_ellipsis().whitespace_nowrap().when(crate::i18n::active().is_rtl(), |d| d.flex()).child(crate::i18n::td(&name))),
-                    )
-                    .child(div().text_xs().text_color(p.text_secondary).when(crate::i18n::active().is_rtl(), |d| d.flex()).child(crate::i18n::items(count)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Location::Tag(id), cx)))
-                    .on_mouse_down(MouseButton::Right, move |_: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        if let Some(items) = crate::tags::sidebar_menu(id, &cx.global::<crate::tags::Tags>().0) {
-                            crate::fluent_menu::show_context(crate::fluent_menu::Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
-                        }
-                    }),
             );
         }
 
@@ -14237,7 +14226,6 @@ impl FolderView {
                         cx.stop_propagation();
                         cx.emit(FolderEvent::NetworkMenu);
                     }))).child(network_grid))
-                    .when(has_tags, |d| d.child(div().h_2()).child(section(t!("Etiketler"))).child(tag_grid))
                     .when(recent_off_note, |d| {
                         d.child(div().h_2()).child(section(t!("Son kullanılanlar"))).child(
                             div().when(!crate::i18n::active().is_rtl(), |d| d.max_w(px(900.))).text_sm().text_color(p.text_secondary).child(t!(
@@ -15108,7 +15096,7 @@ mod tile_tests {
         assert_eq!(own_layout_key(&Location::Home), None);
         let library = PathBuf::from(r"C:\Libraries\Pictures.library-ms");
         assert_eq!(own_layout_key(&Location::Library { file: library.clone(), name: "Pictures".into() }), Some(library));
-        assert_eq!(own_layout_key(&Location::Search { root: PathBuf::from(r"C:\Photos"), query: "jpg".into() }), None);
+        assert_eq!(own_layout_key(&Location::Search { root: PathBuf::from(r"C:\Photos"), query: "jpg".into(), kind: rf_core::SearchKind::Name }), None);
 
         // Columns view stays on while walking down and up a phone's folder tree, and ends when jumping elsewhere
         let (dcim_k, cam_k) = (own_layout_key(&dcim), own_layout_key(&cam));
@@ -15143,9 +15131,9 @@ mod tile_tests {
         let disk_backed = ShellChild { fs_path: Some(PathBuf::from(r"C:\Users\me\Pictures\IMG_1.jpg")), ..mtp_item.clone() };
         assert!(shell_items_have_paths(&[mtp_item, disk_backed]));
 
-        // `auto_cols` sets `tags_any = true` when `location().path()` is `None`; shell folders still hide the File tag column
+        // Legacy settings cannot restore the hidden tag column.
         assert!(!tags_col_shown(true, false, cam.path().is_some(), true));
-        assert!(tags_col_shown(true, false, true, true));
+        assert!(!tags_col_shown(true, false, true, true));
         assert!(!tags_col_shown(true, false, true, false));
         assert!(!tags_col_shown(true, true, true, true));
     }
@@ -15250,10 +15238,9 @@ fn shell_items_have_paths(items: &[rf_win::shellfolder::ShellChild]) -> bool {
     items.iter().any(|c| c.fs_path.is_some())
 }
 
-/// Whether the Details `File tag` column applies here: only in a disk folder where at least one item has a tag (shell folders have
-/// `dir.is_none()` in `auto_cols`, which left `tags_any` true and exposed a dead Tag column header on phones and Network; issue 1084).
-fn tags_col_shown(pref_on: bool, is_search: bool, has_path: bool, tags_any: bool) -> bool {
-    pref_on && !is_search && has_path && tags_any
+/// BD Explorer hides the legacy tag column regardless of previously saved column settings.
+fn tags_col_shown(_pref_on: bool, _is_search: bool, _has_path: bool, _tags_any: bool) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -18487,7 +18474,7 @@ mod parent_row_tests {
         assert!(shows_parent_row(true, &Location::Path(PathBuf::from(r"C:\"))));
         assert!(!shows_parent_row(true, &Location::Home));
         assert!(!shows_parent_row(true, &Location::RecycleBin));
-        let search = Location::Search { root: PathBuf::from(r"C:\Users"), query: "x".into() };
+        let search = Location::Search { root: PathBuf::from(r"C:\Users"), query: "x".into(), kind: rf_core::SearchKind::Name };
         assert!(!shows_parent_row(true, &search), "search results are no folder");
     }
 

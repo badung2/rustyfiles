@@ -107,9 +107,9 @@ fn allowed_within(taskbar: &TaskbarManager, time: Duration) -> anyhow::Result<bo
 /// one's must stay as it is) or cannot be read. One whose program is gone is taken over. `target`: as [`started_by`]; `is_there`:
 /// whether a program is.
 fn link_in(programs: &Path, launcher: &Path, target: &dyn Fn(&Path) -> Option<PathBuf>, is_there: &dyn Fn(&Path) -> bool) -> PathBuf {
-    let link = programs.join("rustyfiles.lnk");
+    let link = programs.join(format!("{} (RF).lnk", crate::encoding::product_display_name()));
     match target(&link) {
-        Some(other) if !same_path(&other, launcher) && (other.as_os_str().is_empty() || is_there(&other)) => programs.join("rustyfiles (portable).lnk"),
+        Some(other) if !same_path(&other, launcher) && (other.as_os_str().is_empty() || is_there(&other)) => programs.join(format!("{} (RF Portable).lnk", crate::encoding::product_display_name())),
         _ => link,
     }
 }
@@ -126,6 +126,10 @@ fn write_link(link: &Path, launcher: &Path, app_id: &str) -> anyhow::Result<()> 
     unsafe {
         let shortcut: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         shortcut.SetPath(PCWSTR(target.as_ptr()))?;
+        if let Some(icon) = crate::app_icon::explorer_icon_path() {
+            let icon = wide(&icon);
+            shortcut.SetIconLocation(PCWSTR(icon.as_ptr()), 0)?;
+        }
         if let Some(dir) = launcher.parent() {
             let dir = wide(dir);
             shortcut.SetWorkingDirectory(PCWSTR(dir.as_ptr()))?;
@@ -152,13 +156,13 @@ mod tests {
     #[test]
     fn the_portable_copys_shortcut_leaves_the_installed_copys_alone() {
         let programs = Path::new(r"C:\Start");
-        let launcher = Path::new(r"D:\Tools\rustyfiles\rustyfiles.exe");
-        let gone = Path::new(r"D:\Old\rustyfiles\rustyfiles.exe");
+        let launcher = Path::new(r"D:\Tools\rustyfiles\bd-explorer-rf.exe");
+        let gone = Path::new(r"D:\Old\rustyfiles\bd-explorer-rf.exe");
         let named = |there: Option<&'static str>| link_in(programs, launcher, &move |_| there.map(PathBuf::from), &|program| program != gone);
-        assert_eq!(named(None), programs.join("rustyfiles.lnk"), "nothing there yet");
-        assert_eq!(named(Some(r"d:\tools\RustyFiles\rustyfiles.exe")), programs.join("rustyfiles.lnk"), "its own from before");
-        assert_eq!(named(Some(r"C:\Users\a\AppData\Local\rustyfiles\current\rustyfiles.exe")), programs.join("rustyfiles (portable).lnk"));
-        assert_eq!(named(gone.to_str()), programs.join("rustyfiles.lnk"), "its own from before the folder moved");
-        assert_eq!(named(Some("")), programs.join("rustyfiles (portable).lnk"), "one that cannot be read is not ours to replace");
+        assert_eq!(named(None), programs.join(format!("{} (RF).lnk", crate::encoding::product_display_name())), "nothing there yet");
+        assert_eq!(named(Some(r"d:\tools\RustyFiles\bd-explorer-rf.exe")), programs.join(format!("{} (RF).lnk", crate::encoding::product_display_name())), "its own from before");
+        assert_eq!(named(Some(r"C:\Users\a\AppData\Local\bd-explorer-rf\current\bd-explorer-rf.exe")), programs.join(format!("{} (RF Portable).lnk", crate::encoding::product_display_name())));
+        assert_eq!(named(gone.to_str()), programs.join(format!("{} (RF).lnk", crate::encoding::product_display_name())), "its own from before the folder moved");
+        assert_eq!(named(Some("")), programs.join(format!("{} (RF Portable).lnk", crate::encoding::product_display_name())), "one that cannot be read is not ours to replace");
     }
 }

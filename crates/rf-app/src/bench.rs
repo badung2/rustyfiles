@@ -148,7 +148,7 @@ pub enum Progress {
 /// `%LOCALAPPDATA%/rustyfiles/bench`: local, never the roaming settings folder (a roaming
 /// profile would carry 100 000 test files around).
 pub fn bench_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("rustyfiles").join("bench")
+    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("bd-explorer-rf").join("bench")
 }
 
 /// rustyfiles kept running in the background between its runs, as it is for everyone who has that setting on (the default of a new
@@ -157,14 +157,14 @@ pub fn bench_dir() -> PathBuf {
 /// Until 1.2.0 the speed test measured rustyfiles only from scratch, so a card put a cold rustyfiles beside an Arke or Files that
 /// was already running (a card shared on 2026-12-10: Arke 300 ms *, rustyfiles 509 ms).
 pub fn rustyfiles_warm_app() -> App {
-    let exe = std::env::current_exe().map(|p| p.with_file_name("rustyfiles.exe")).unwrap_or_default();
+    let exe = std::env::current_exe().map(|p| p.with_file_name("bd-explorer-rf.exe")).unwrap_or_default();
     let cfg = bench_dir().join("rustyfiles-warm");
     App {
         kind: AppKind::Rustyfiles,
         exe,
         env: vec![
             ("RUSTYFILES_INSTANCE".into(), format!("speedtest{}", std::process::id())),
-            ("RUSTYFILES_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()),
+            ("BD_EXPLORER_RF_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()),
             ("RUSTYFILES_MUTE".into(), "1".into()),
         ],
     }
@@ -192,14 +192,14 @@ impl Drop for WarmCopy {
 
 /// rustyfiles itself, started fresh with its own settings folder.
 pub fn rustyfiles_app() -> App {
-    let exe = std::env::current_exe().map(|p| p.with_file_name("rustyfiles.exe")).unwrap_or_default();
+    let exe = std::env::current_exe().map(|p| p.with_file_name("bd-explorer-rf.exe")).unwrap_or_default();
     let cfg = bench_dir().join("rustyfiles-settings");
     App {
         kind: AppKind::Rustyfiles,
         exe,
         env: vec![
             ("RUSTYFILES_MULTI_INSTANCE".into(), "1".into()),
-            ("RUSTYFILES_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()),
+            ("BD_EXPLORER_RF_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()),
             ("RUSTYFILES_MUTE".into(), "1".into()),
         ],
     }
@@ -883,7 +883,7 @@ mod live_100k {
     fn open_100k() {
         use rf_win::bench::{App, AppKind};
         let fresh = super::rustyfiles_app();
-        let others = std::process::Command::new("tasklist").args(["/FI", "IMAGENAME eq rustyfiles.exe", "/NH"]).output().map(|o| String::from_utf8_lossy(&o.stdout).contains("rustyfiles.exe")).unwrap_or(true);
+        let others = std::process::Command::new("tasklist").args(["/FI", "IMAGENAME eq bd-explorer-rf.exe", "/NH"]).output().map(|o| String::from_utf8_lossy(&o.stdout).contains("bd-explorer-rf.exe")).unwrap_or(true);
         assert!(!others, "a rustyfiles is running: the warm runs would go to it");
         let cfg = super::bench_dir().join("rustyfiles-warm");
         std::fs::create_dir_all(&cfg).unwrap();
@@ -899,7 +899,7 @@ directlook_enabled = false
         let warm = App {
             kind: AppKind::Rustyfiles,
             exe: fresh.exe.clone(),
-            env: vec![("RUSTYFILES_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()), ("RUSTYFILES_MUTE".into(), "1".into())],
+            env: vec![("BD_EXPLORER_RF_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()), ("RUSTYFILES_MUTE".into(), "1".into())],
         };
         let mut apps = vec![fresh, warm];
         apps.extend(rf_win::bench::detect().into_iter().filter(|a| matches!(a.kind, AppKind::Explorer | AppKind::Files)));
@@ -919,7 +919,7 @@ mod live_arke {
     /// from scratch with the test's settings; Arke from scratch (no Arke process left before the start) and Arke already running
     /// (it keeps running in the background by default, so its next start hands the folder to it). Ending Arke between its cold runs
     /// is why this is a test run by hand and not part of Settings › Speed test, which never ends another app's process:
-    /// `RF_BENCH_RUSTYFILES=<rustyfiles.exe> RF_BENCH_ARKE=<arke.exe> cargo test -p rf-app --lib live_arke -- --ignored --nocapture`.
+    /// `RF_BENCH_RUSTYFILES=<bd-explorer-rf.exe> RF_BENCH_ARKE=<arke.exe> cargo test -p rf-app --lib live_arke -- --ignored --nocapture`.
     /// Opens windows on top for a few minutes; the test folders must exist (one run of the speed test makes them).
     #[test]
     #[ignore]
@@ -955,7 +955,7 @@ directlook_enabled = false
         let warm = App {
             kind: AppKind::Rustyfiles,
             exe: ours.exe.clone(),
-            env: vec![("RUSTYFILES_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()), ("RUSTYFILES_MUTE".into(), "1".into())],
+            env: vec![("BD_EXPLORER_RF_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()), ("RUSTYFILES_MUTE".into(), "1".into())],
         };
         // every process of one program (Arke's window and its shell host; the warm rustyfiles copy)
         let end_all = |exe: &std::path::Path| {
@@ -1050,7 +1050,7 @@ mod live_all {
         let warm = App {
             kind: AppKind::Rustyfiles,
             exe: ours.exe.clone(),
-            env: vec![("RUSTYFILES_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()), ("RUSTYFILES_MUTE".into(), "1".into())],
+            env: vec![("BD_EXPLORER_RF_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()), ("RUSTYFILES_MUTE".into(), "1".into())],
         };
         let mut found = rf_win::bench::detect();
         if let Some(exe) = std::env::var_os("RF_BENCH_ARKE").map(PathBuf::from)

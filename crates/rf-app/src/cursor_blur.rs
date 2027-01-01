@@ -1,4 +1,4 @@
-//! Pointer motion blur, rustyfiles' side: starts the helper `rustyfiles.exe --cursor-blur` (rf_win::cursor_blur, which does the
+//! Pointer motion blur, rustyfiles' side: starts the helper `bd-explorer-rf.exe --cursor-blur` (rf_win::cursor_blur, which does the
 //! watching and drawing) while the switch is on, tells it the settings, and starts it again if it dies. The design:
 //! notes/design/2026-12-13-imlec-bulanikligi.md.
 //!

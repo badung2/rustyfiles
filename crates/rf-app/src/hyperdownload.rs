@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 pub const ID: &str = "hyperdownload";
 
-/// The message a second launch (`rustyfiles.exe --hd-follow=<gid>`, started by the add-on's browser host) sends to the running
+/// The message a second launch (`bd-explorer-rf.exe --hd-follow=<gid>`, started by the add-on's browser host) sends to the running
 /// rustyfiles: show this download as a card of the Status Center.
 pub const FOLLOW_PREFIX: &str = "hd-follow:";
 
@@ -62,7 +62,7 @@ pub fn register_host_with(settings: &crate::settings::Settings) {
     let manifest = json!({ "name": HOST_NAME, "description": "hyperdownload, the download manager of rustyfiles", "path": exe, "type": "stdio", "allowed_origins": origins });
     let manifest_path = dir.join("native-host.json");
     // a copy with settings of its own (a test copy) never points the user's browsers at its add-on
-    let test_copy = std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some_and(|d| !d.is_empty());
+    let test_copy = std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_some_and(|d| !d.is_empty());
     if !test_copy {
         // The add-on's own registration FIRST, and waited for: Firefox's host, "Open with" for .torrent files and magnet links
         // when nothing else takes them (HyperDownload issues 6 and 7). It also writes the browsers' manifest, with the extension
@@ -116,7 +116,7 @@ pub fn refresh_host_if_stale() {
 
 /// Before the add-on is removed: the browsers forget the host.
 pub fn unregister_host() {
-    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some_and(|d| !d.is_empty()) {
+    if std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_some_and(|d| !d.is_empty()) {
         return;
     }
     // the add-on's own entries first, while its program is still there (Firefox's host, "Open with", the magnet handler it set)
@@ -402,7 +402,7 @@ pub fn connect() -> Result<Rpc, Unavailable> {
     }
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     // (the variables of a test copy are not handed on: the add-on has its own folders by its arguments)
-    cmd.env_remove("RUSTYFILES_CONFIG_DIR");
+    cmd.env_remove("BD_EXPLORER_RF_CONFIG_DIR");
     cmd.spawn().map_err(|e| Unavailable::NoAnswer(format!("{}: {e}", exe.display())))?;
     let until = Instant::now() + Duration::from_secs(15);
     while Instant::now() < until {
@@ -845,10 +845,10 @@ mod tests {
         let data = Path::new("data-folder");
         let mut s = crate::settings::Settings::default();
         s.hd_downloads = "chosen-folder".into();
-        let host = host_file(&s, data, Some(Path::new("rustyfiles.exe")));
+        let host = host_file(&s, data, Some(Path::new("bd-explorer-rf.exe")));
         assert_eq!(host["downloads"], json!("chosen-folder"));
         assert_eq!(host["data"], json!("data-folder"));
-        assert_eq!(host["rustyfiles"], json!("rustyfiles.exe"));
+        assert_eq!(host["rustyfiles"], json!("bd-explorer-rf.exe"));
         // none chosen: Windows' Downloads folder (or the data folder where Windows names none), never an empty text
         s.hd_downloads = "  ".into();
         let host = host_file(&s, data, None);
@@ -920,7 +920,7 @@ mod e2e {
         let tmp = std::env::temp_dir().join(format!("rf-hd-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("out")).unwrap();
-        unsafe { std::env::set_var("RUSTYFILES_CONFIG_DIR", tmp.join("cfg")) };
+        unsafe { std::env::set_var("BD_EXPLORER_RF_CONFIG_DIR", tmp.join("cfg")) };
         // the add-on, installed as the Add-ons page does it
         use sha2::Digest;
         let sha: String = sha2::Sha256::digest(std::fs::read(&zip).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
@@ -979,7 +979,7 @@ mod e2e {
         assert!(connect().is_ok());
         let _ = rpc.call("aria2.shutdown", vec![]);
         std::thread::sleep(Duration::from_millis(800));
-        unsafe { std::env::remove_var("RUSTYFILES_CONFIG_DIR") };
+        unsafe { std::env::remove_var("BD_EXPLORER_RF_CONFIG_DIR") };
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

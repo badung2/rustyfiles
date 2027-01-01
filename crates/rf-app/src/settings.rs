@@ -885,18 +885,18 @@ mod tests {
     }
 
     #[test]
-    fn hide_tray_icon_defaults_off_and_persists_across_roundtrip() {
+    fn hide_tray_icon_defaults_on_and_persists_across_roundtrip() {
         let def = Settings::default();
-        assert!(!def.hide_tray_icon);
+        assert!(def.hide_tray_icon);
         assert!(def.run_in_background);
         let default_toml = toml::to_string_pretty(&def).unwrap();
         assert!(!default_toml.contains("hide_tray_icon"), "default settings must not gain hide_tray_icon key");
 
-        let hidden = Settings { hide_tray_icon: true, ..def };
-        let text = toml::to_string_pretty(&hidden).unwrap();
-        assert!(text.contains("hide_tray_icon = true"), "{text}");
+        let visible = Settings { hide_tray_icon: false, ..def };
+        let text = toml::to_string_pretty(&visible).unwrap();
+        assert!(text.contains("hide_tray_icon = false"), "{text}");
         let back = Settings::parse_migrated(&text).unwrap();
-        assert!(back.hide_tray_icon);
+        assert!(!back.hide_tray_icon);
         assert!(back.run_in_background);
 
         let explicit_off = Settings::parse_migrated("hide_tray_icon = false\n").unwrap();
@@ -1435,9 +1435,9 @@ fn sync_name_index(on: bool, excluded: &[String], let_in: &[String], hard_drives
             return;
         }
         // a copy with its own settings folder (tests, portable) keeps its index there too
-        let dir = match std::env::var_os("RUSTYFILES_CONFIG_DIR").map(std::path::PathBuf::from).or_else(rf_win::portable::data_dir) {
+        let dir = match std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").map(std::path::PathBuf::from).or_else(rf_win::portable::data_dir) {
             Some(cfg) => cfg.join("index"),
-            None => std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, std::path::PathBuf::from).join("rustyfiles").join("index"),
+            None => std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, std::path::PathBuf::from).join("bd-explorer-rf").join("index"),
         };
         rf_win::indexer::forget_made_otherwise(&dir, &choices);
         // RUSTYFILES_INDEX_ROOTS="E:\;F:\" picks the roots (testing)

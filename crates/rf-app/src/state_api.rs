@@ -64,6 +64,7 @@ fn kind_of(l: &Location) -> &'static str {
         Location::RecycleBin => "recycle_bin",
         Location::Search { .. } => "search",
         Location::Settings => "settings",
+        Location::TaskManager => "task_manager",
         Location::Tag(_) => "tag",
         Location::Library { .. } => "library",
         Location::Shell { .. } => "shell",

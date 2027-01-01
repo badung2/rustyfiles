@@ -12,18 +12,18 @@ use velopack::sources::{GithubSource, UpdateSource};
 use velopack::{VelopackAsset, VelopackAssetFeed};
 use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp};
 
-pub const REPO: &str = "https://github.com/gelenmedya/rustyfiles";
+pub const REPO: &str = "https://github.com/badung2/rustyfiles";
 /// Where the nightly builds are published. A repository of their own: an installed copy reads only the ten newest releases of
 /// [`REPO`], so a build a day there would push the stable release out of that list (and be announced everywhere a release is).
-const NIGHTLY_REPO: &str = "https://github.com/gelenmedya/rustyfiles-nightly";
+const NIGHTLY_REPO: &str = REPO;
 /// AppUserModelID of the installed app (Velopack names shortcuts "velopack.<pack id>").
-pub const APP_ID: &str = "velopack.rustyfiles";
+pub const APP_ID: &str = "velopack.bd-explorer-rf";
 
 /// The id this copy's windows have on the taskbar: the portable copy's own, so that its windows neither group under the installed
 /// copy's pinned button nor start the installed copy from it (discussion 1208). Notifications keep [`APP_ID`], which is the one
 /// a shortcut is registered for.
 pub fn window_app_id() -> &'static str {
-    if rf_win::portable::data_dir().is_some() { "velopack.rustyfiles.portable" } else { APP_ID }
+    if rf_win::portable::data_dir().is_some() { "velopack.bd-explorer-rf.portable" } else { APP_ID }
 }
 
 /// Whether a process started with this first argument may apply a waiting update as it starts. Velopack does that before any code
@@ -73,9 +73,10 @@ pub fn startup() {
     // with a test build waiting: it may be one from a channel the user has left since)
     let asks = dismissed.is_some() || (is_beta(env!("CARGO_PKG_VERSION")) && !is_nightly(env!("CARGO_PKG_VERSION"))) || test_build_waits();
     let pending = asks.then(manager).flatten().and_then(|um| um.get_update_pending_restart()).map(|asset| asset.Version);
-    let refused = pending.as_deref().is_some_and(|v| !takes(v));
+    let _ = (first, dismissed, pending);
     VelopackApp::build()
-        .set_auto_apply_on_startup(!refused && applies_update_at_start(first.as_deref(), rf_win::package::is_packaged(), pending.as_deref(), dismissed.as_deref()))
+        // This fork has no published update feed; never apply the upstream package.
+        .set_auto_apply_on_startup(false)
         // (an install registers nothing new by itself: what a new install may take over is asked in its first window, `ask_first_start`)
         .on_after_install_fast_callback(|_| after_install_or_update())
         .on_after_update_fast_callback(|_| {
@@ -97,8 +98,8 @@ fn after_install_or_update() {
     if rf_win::dialogs::starts_with_windows() {
         let _ = rf_win::dialogs::set_start_with_windows(&me, true);
     }
-    if rf_win::dialogs::starts_with_windows_as("DirectLook") {
-        let _ = rf_win::dialogs::set_start_with_windows_as("DirectLook", &me.with_file_name("directlook.exe"), &["--background"], true);
+    if rf_win::dialogs::starts_with_windows_as("BDExplorerRFDirectLook") {
+        let _ = rf_win::dialogs::set_start_with_windows_as("BDExplorerRFDirectLook", &me.with_file_name("bd-explorer-rf-directlook.exe"), &["--background"], true);
     }
     let _ = crate::dialog_registration(crate::DialogReg::Follow);
     // the icon the user chose for rustyfiles' shortcuts (the update wrote them with the default)
@@ -138,7 +139,7 @@ fn before_uninstall() {
         log::info!("uninstall: the Windows shell was given back to Explorer");
     }
     let none = Path::new("");
-    let _ = rf_win::dialogs::set_start_with_windows_as("DirectLook", none, &[], false);
+    let _ = rf_win::dialogs::set_start_with_windows_as("BDExplorerRFDirectLook", none, &[], false);
     let _ = rf_win::dialogs::set_start_with_windows(none, false);
     // Explorer's auto-hide, if the Dock turned it on, back to the user's own value
     if let Some(dir) = crate::settings::path().and_then(|p| p.parent().map(Path::to_path_buf)) {
@@ -423,6 +424,9 @@ pub fn is_beta(version: &str) -> bool {
 }
 
 fn manager() -> Option<UpdateManager> {
+    // shortcut: keep this fork offline until its own release policy and artifacts are configured.
+    const FORK_UPDATES_ENABLED: bool = false;
+    if !FORK_UPDATES_ENABLED { return None; }
     // a beta or nightly copy follows at least its own channel (`UpdateChannel::effective`); pre-releases are asked for
     // whenever the channel is not Stable, and the feed is then narrowed to the channel's own releases
     let channel = update_channel().effective(env!("CARGO_PKG_VERSION"));
@@ -746,7 +750,7 @@ pub fn spawn_checks(cx: &mut gpui::App, changed: impl Fn(&mut gpui::App) + 'stat
         log::info!("store edition: package {}", rf_win::package::full_name().unwrap_or_default());
         set(State::Store);
     }
-    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some() && !fake {
+    if std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_some() && !fake {
         return;
     }
     cx.spawn(async move |cx| {
@@ -890,7 +894,7 @@ pub fn donate_answered(s: &mut crate::settings::Settings, donated: bool) {
 /// Counted at each start of the app that opens a window (not for test copies or a dialog-only start). The very first start of a
 /// new install also asks whether folders open in rustyfiles (`ask_first_start`).
 pub fn count_start(cx: &mut gpui::App) {
-    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some() {
+    if std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_some() {
         return;
     }
     START_COUNTED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -921,7 +925,7 @@ fn window_counts_as_a_start(test_copy: bool, start_just_counted: bool) -> bool {
 /// the default (1.2.2): the strips were seen by far fewer people from then on. A window opening beside an open one is not a start,
 /// as a second tab never was.
 pub fn count_window_from_none(cx: &mut gpui::App) {
-    let test_copy = std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some();
+    let test_copy = std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_some();
     if !window_counts_as_a_start(test_copy, START_COUNTED.swap(false, std::sync::atomic::Ordering::Relaxed)) {
         return;
     }

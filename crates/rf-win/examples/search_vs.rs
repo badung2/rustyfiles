@@ -1,7 +1,7 @@
 //! Searching subfolders, rustyfiles against File Explorer, the way people do it: both already
 //! running (Explorer's shell; a rustyfiles with its search index ready), a search link sent to
 //! each, the time until the results on screen stop changing for a second.
-//! `cargo run --release -p rf-win --example search_vs -- <rustyfiles.exe> <folder> <query> <rounds>`
+//! `cargo run --release -p rf-win --example search_vs -- <bd-explorer-rf.exe> <folder> <query> <rounds>`
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,7 +12,7 @@ use rf_win::bench::{AppKind, measure_change, measure_launch, place_on_top, windo
 
 fn main() -> anyhow::Result<()> {
     let mut a = std::env::args().skip(1);
-    let exe = PathBuf::from(a.next().expect("rustyfiles.exe"));
+    let exe = PathBuf::from(a.next().expect("bd-explorer-rf.exe"));
     let root = PathBuf::from(a.next().expect("folder"));
     let query = a.next().expect("query");
     let rounds: usize = a.next().map_or(3, |s| s.parse().unwrap());
@@ -28,7 +28,7 @@ fn main() -> anyhow::Result<()> {
     let log = std::env::temp_dir().join("rf-search-vs.log");
     let env = |c: &mut Command| {
         // an instance group of its own: never the user's running copy
-        c.env("RUSTYFILES_CONFIG_DIR", &cfg).env("RUSTYFILES_INSTANCE", "search-vs").env("RUSTYFILES_INDEX", "1").env("RUSTYFILES_INDEX_ROOTS", &root).env("RUSTYFILES_MUTE", "1").env("RUST_LOG", "info");
+        c.env("BD_EXPLORER_RF_CONFIG_DIR", &cfg).env("RUSTYFILES_INSTANCE", "search-vs").env("RUSTYFILES_INDEX", "1").env("RUSTYFILES_INDEX_ROOTS", &root).env("RUSTYFILES_MUTE", "1").env("RUST_LOG", "info");
     };
     let mut c = Command::new(&exe);
     c.arg(&root).stderr(std::fs::File::create(&log)?);

@@ -118,7 +118,7 @@ pub fn desktop_comes_with_the_dock() -> &'static str {
 /// hide") is not one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// `rustyfiles-shellguard.exe` is not next to the program.
+    /// `bd-explorer-rf-shellguard.exe` is not next to the program.
     GuardMissing,
     /// The guard did not confirm in time.
     GuardNotConfirmed,

@@ -448,7 +448,7 @@ mod tests {
             user_profile: Some(PathBuf::from(r"C:\Users\Ali")),
             app_data: vec![PathBuf::from(r"C:\Users\Ali\AppData")],
             app_dirs: vec![PathBuf::from(r"C:\Users\Ali\AppData\Roaming\rustyfiles")],
-            app_files: vec![PathBuf::from(r"C:\Users\Ali\Downloads\rustyfiles.exe")],
+            app_files: vec![PathBuf::from(r"C:\Users\Ali\Downloads\bd-explorer-rf.exe")],
         }
     }
 

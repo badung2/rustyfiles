@@ -967,18 +967,7 @@ impl FolderView {
         raise(&mut v, type_from, &mut type_at);
         v.push(Item::Separator);
 
-        // archives
-        if mp.compress && !in_archive {
-            let compress_icon = icon(L::Archive);
-            let quick = cx.global::<crate::settings::Settings>().quick_compress;
-            let quick_items = items.to_vec();
-            let sub_items = compress_menu(items);
-            // (a click on the row compresses at once in the format chosen in Settings; hovering shows the other ways)
-            v.push(match quick_compress_format(quick) {
-                Some(f) => Item::sub_click(t!("Sıkıştır"), compress_icon, sub_items, move |_, cx| quick_compress(cx, quick_items.clone(), f)),
-                None => Item::sub(t!("Sıkıştır"), compress_icon, sub_items),
-            });
-        }
+        // Compression remains on the toolbar; installed archive extensions keep their own shell commands here.
         // the converter's rows (pictures, archives, text and documents, PDF pages, tables, audio, video): the same rows the convert
         // ring offers while dragging
         if mp.convert && !in_archive && let Some(rows) = convert_rows(items) {
@@ -1001,33 +990,6 @@ impl FolderView {
             v.push(extract_item(items, cx));
         }
         raise(&mut v, extract_from, &mut type_at);
-        // in a tag's view: take that tag off here, without going to the item's folder (issue 469)
-        if let rf_core::history::Location::Tag(id) = self.location().clone() {
-            let paths = items.to_vec();
-            v.push(Item::action(t!("Etiketi kaldır"), icon(L::Tag), act(me, move |this, _, cx| {
-                crate::tags::update(cx, |t| {
-                    let on: Vec<PathBuf> = paths.iter().filter(|p| t.has(p, id)).cloned().collect();
-                    t.toggle(&on, id);
-                });
-                this.refresh(cx);
-            })));
-        }
-        if mp.tags && !in_archive {
-            v.push(Item::sub(t!("Etiketler"), icon(L::Tag), tag_items(me, items, cx)));
-            // outside a tag's view, where "Remove tag" already takes that one tag off (issue 4904)
-            if !matches!(self.location(), rf_core::history::Location::Tag(_))
-                && cx.global::<crate::tags::Tags>().0.any_tagged(items)
-            {
-                let paths = items.to_vec();
-                v.push(Item::action(t!("Tüm etiketleri kaldır"), icon(L::Tag), act(me, move |_, _, cx| {
-                    crate::tags::update(cx, |t| t.clear(&paths));
-                    cx.notify();
-                })));
-            }
-        }
-        if mp.select {
-            v.push(Item::sub(t!("Seç"), icon(L::SquareCheck), select_items(me, true, self.is_compared(), cx)));
-        }
         if full && mp.shelf && !in_archive {
             let shelf_items = items.to_vec();
             v.push(Item::action(t!("Rafa ekle"), icon(L::Inbox), act(me, move |_, _, cx| cx.emit(FolderEvent::AddToShelf(shelf_items.clone())))).hint(crate::keymap_editor::menu_keys("Ctrl+Shift+S", cx)));
@@ -1411,10 +1373,7 @@ fn sort_items(me: &Me, sort: rf_core::SortSpec, offers: crate::folder_view::sort
         by(t!("Tür"), SortKey::Type),
         by(t!("Boyut"), SortKey::Size),
     ];
-    // the keys that need more than the entry: tag, the folder (results from several folders), sync state
-    if offers.tag {
-        v.push(by(t!("Etiket"), SortKey::Tag));
-    }
+    // the keys that need more than the entry: the folder (results from several folders), sync state
     if offers.path {
         v.push(by(t!("Konum"), SortKey::Path));
     }
@@ -1447,8 +1406,7 @@ fn order_items(me: &Me, sort: rf_core::SortSpec) -> Vec<Item> {
     ]
 }
 
-/// Which fixed group keys the Group menu offers. Tag and Folder need file-system paths, so a shell folder without paths (a connected
-/// phone, Network; issue 1084) leaves them out unless one is already active and needs to show its check mark.
+/// Grouping by folder needs file-system paths; tag grouping is not exposed in BD Explorer.
 fn group_keys(group: GroupBy, has_paths: bool) -> Vec<GroupBy> {
     let mut v = vec![
         GroupBy::None,
@@ -1461,9 +1419,6 @@ fn group_keys(group: GroupBy, has_paths: bool) -> Vec<GroupBy> {
         GroupBy::Created,
         GroupBy::Size,
     ];
-    if has_paths || group == GroupBy::Tag {
-        v.push(GroupBy::Tag);
-    }
     if has_paths || group == GroupBy::Folder {
         v.push(GroupBy::Folder);
     }
@@ -1788,24 +1743,6 @@ fn select_items(me: &Me, has_selection: bool, compared: bool, cx: &App) -> Vec<I
         v.push(Item::action(t!("Farklı olanları seç"), icon(L::ListChecks), act(me, |v, _, cx| v.select_compare_differences(cx))));
     }
     v
-}
-
-fn tag_items(me: &Me, items: &[PathBuf], cx: &App) -> Vec<Item> {
-    let store = &cx.global::<crate::tags::Tags>().0;
-    store
-        .defs
-        .iter()
-        .map(|d| {
-            let all = items.iter().all(|p| store.has(p, d.id));
-            let (paths, id) = (items.to_vec(), d.id);
-            let color = crate::tags::color(d.color);
-            Item::action(crate::i18n::td(&d.name), MenuIcon::Dot(color), act(me, move |_, _, cx| {
-                crate::tags::update(cx, |t| t.toggle(&paths, id));
-                cx.notify();
-            }))
-            .checked(all)
-        })
-        .collect()
 }
 
 /// Default archive name for `items`: the item's name (one) or the folder's name (several).
@@ -2923,7 +2860,7 @@ mod bridge_tests {
         let local = |letter: char| letter == 'D';
         let folder = PathBuf::from(r"D:\照片 2026");
         assert_eq!(bridge_folder(&Location::Path(folder.clone()), local), Some(&folder));
-        assert!(bridge_folder(&Location::Search { root: folder.clone(), query: "jpg".into() }, local).is_none());
+        assert!(bridge_folder(&Location::Search { root: folder.clone(), query: "jpg".into(), kind: rf_core::SearchKind::Name }, local).is_none());
         assert!(bridge_folder(&Location::Library { file: folder, name: "Photos".into() }, local).is_none());
         assert!(bridge_folder(&Location::Home, local).is_none());
         for path in [r"D:relative", r"Z:\mapped", r"\\host\share", "ftp://host/a", "sftp://host/b",
@@ -3900,7 +3837,7 @@ mod shell_group_menu_tests {
     use super::group_keys;
     use crate::folder_view::GroupBy;
 
-    /// Issue 1084: shell items without a file-system path leave out Tag and Folder grouping unless already active.
+    /// Folder grouping needs paths; legacy tag grouping is hidden in all menus.
     #[test]
     fn group_menu_hides_path_only_keys_without_paths() {
         let shell = group_keys(GroupBy::None, false);
@@ -3910,11 +3847,11 @@ mod shell_group_menu_tests {
         assert!(!shell.contains(&GroupBy::Folder));
 
         let local = group_keys(GroupBy::None, true);
-        assert!(local.contains(&GroupBy::Tag));
+        assert!(!local.contains(&GroupBy::Tag));
         assert!(local.contains(&GroupBy::Folder));
 
         // an active grouping stays visible so its check mark shows and the user can switch off it
-        assert!(group_keys(GroupBy::Tag, false).contains(&GroupBy::Tag));
+        assert!(!group_keys(GroupBy::Tag, false).contains(&GroupBy::Tag));
         assert!(!group_keys(GroupBy::Tag, false).contains(&GroupBy::Folder));
         assert!(group_keys(GroupBy::Folder, false).contains(&GroupBy::Folder));
     }

@@ -31,7 +31,7 @@ mod result_menu;
 
 /// The shortcut editor records into the quick-search hotkey under this name (keymap_editor).
 pub const CAPTURE_ACTION: &str = "@quick-search";
-/// `rustyfiles.exe --quick-search` opens it too (in the running rustyfiles).
+/// `bd-explorer-rf.exe --quick-search` opens it too (in the running rustyfiles).
 pub const LAUNCH_ARG: &str = "--quick-search";
 
 const WIDTH: f32 = 680.;
