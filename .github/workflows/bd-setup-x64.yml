@@ -1,0 +1,397 @@
+name: BD Explorer 1.3.8 update only x64
+# Product tree 9d20cd56d72648d78afa5f2f3261ab6f8c6b3410; only stable update package, no Setup.exe or portable output.
+on:
+  push:
+    branches:
+      - bd-setup-win-x64-20270101
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: bd-rf-138-update-only
+  cancel-in-progress: false
+
+env:
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  tests:
+    runs-on: windows-2025
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact product tree
+        shell: pwsh
+        run: |
+          $tree = (git rev-parse 'HEAD^1^{tree}')
+          if ($LASTEXITCODE -or $tree -cne '9d20cd56d72648d78afa5f2f3261ab6f8c6b3410') { throw 'Unexpected verified product tree.' }
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --no-self-update
+          rustup default 1.101.0
+          rustc -Vv
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: bd-setup-test-x64
+          cache-on-failure: true
+          cache-bin: false
+      # Restore compiler intermediates only, not test executables or Cargo fingerprints.
+      # Exact manifest/lock key: new product versions get a fresh cache, while fixes in
+      # the same version can reuse work from a successful test run on this trusted branch.
+      # Bump the cache schema key if the test compiler environment/profile changes.
+      - name: Restore test incremental cache
+        id: test-incremental
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target/debug/incremental
+          key: bd-test-incremental-v1-windows-2025-x64-rust-1.101.0-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**/Cargo.toml', 'tools/**/Cargo.toml', 'vendor/**/Cargo.toml', '.cargo/config.toml', 'rust-toolchain*') }}
+      - name: Workspace tests (4 jobs)
+        shell: pwsh
+        # rust-cache disables incremental compilation; override only this test step.
+        env:
+          CARGO_INCREMENTAL: '1'
+          BD_TEST_CACHE_RESTORE: ${{ steps.test-incremental.outcome }}
+        run: |
+          if ($env:BD_TEST_CACHE_RESTORE -eq 'failure' -and (Test-Path -LiteralPath 'target/debug/incremental')) {
+            Remove-Item -LiteralPath 'target/debug/incremental' -Recurse -Force -ErrorAction Stop
+          }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $oom = '(?i)rustc-LLVM ERROR: out of memory|LLVM ERROR: out of memory|memory allocation of \d+ bytes failed|fatal error LNK1102|fatal error C1060|os error 1455|ERROR_COMMITMENT_LIMIT|STATUS_COMMITMENT_LIMIT|STATUS_NO_MEMORY|the paging file is too small|not enough memory resources|not enough memory to complete this operation|0xc0000017|0xc000012d'
+          foreach ($jobs in @(4, 3, 2)) {
+            $env:CARGO_BUILD_JOBS = "$jobs"
+            $log = Join-Path $env:RUNNER_TEMP "bd-test-$jobs.log"
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            cargo test --workspace --locked --no-fail-fast --timings 2>&1 | Tee-Object -FilePath $log | ForEach-Object { Write-Host $_ }
+            $code = $LASTEXITCODE
+            $timer.Stop()
+            $rows = @(Select-String -Path $log -Pattern '^test result: .*?(\d+) passed; (\d+) failed; (\d+) ignored;' | ForEach-Object { $_.Matches[0] })
+            $passed, $failed, $ignored = 0, 0, 0
+            foreach ($row in $rows) { $passed += [int]$row.Groups[1].Value; $failed += [int]$row.Groups[2].Value; $ignored += [int]$row.Groups[3].Value }
+            $summary = "Cargo workspace: jobs=$jobs exit=$code elapsed=$([math]::Round($timer.Elapsed.TotalSeconds,3))s passed=$passed failed=$failed ignored=$ignored"
+            Write-Host $summary
+            Add-Content $env:GITHUB_STEP_SUMMARY $summary
+            if ($code -eq 0) { break }
+            if (!(Select-String -Path $log -Pattern $oom -Quiet) -or (Select-String -Path $log -Pattern '^\s*error\[E\d{4}\]' -Quiet)) { break }
+          }
+          exit $code
+      - name: Actual hidden tray lifecycle using the already built rf-win test executable (no Cargo rebuild)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = @(Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Filter 'bd-test-*.log' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+          if ($log.Count -ne 1) { throw 'Missing completed workspace test log.' }
+          $row = Select-String -LiteralPath $log[0].FullName -Pattern 'Running unittests src[\\/]+lib\.rs \((?<harness>[^)]*rf_win-[0-9a-f]+\.exe)\)' | Select-Object -Last 1
+          if (!$row) { throw 'Cannot identify actual compiled rf-win test executable.' }
+          $harness = $row.Matches[0].Groups['harness'].Value
+          if (!(Test-Path -LiteralPath $harness -PathType Leaf)) { throw 'Missing actual test harness.' }
+          $timer=[Diagnostics.Stopwatch]::StartNew()
+          & $harness --ignored --exact 'tray::tests::live_leaving_takes_the_icon_away' --nocapture
+          $code=$LASTEXITCODE
+          $timer.Stop()
+          $summary="Native hidden tray lifecycle: exit=$code elapsed=$([math]::Round($timer.Elapsed.TotalSeconds,3))s"
+          Write-Host $summary
+          Add-Content $env:GITHUB_STEP_SUMMARY $summary
+          if ($code) { exit $code }
+      - name: Measure test incremental cache
+        id: incremental-size
+        if: success()
+        continue-on-error: true
+        shell: pwsh
+        env:
+          CACHE_HIT: ${{ steps.test-incremental.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.test-incremental.outputs.cache-primary-key }}
+        run: |
+          # Bound storage and upload overhead; oversized caches are never saved.
+          # shortcut: one immutable entry per config, refreshed with the next version.
+          $bytes = 0
+          if (Test-Path -LiteralPath 'target/debug/incremental') {
+            $bytes = (Get-ChildItem -LiteralPath 'target/debug/incremental' -Recurse -Force -File -ErrorAction Stop | Measure-Object Length -Sum).Sum
+          }
+          $bytes = [long]$bytes
+          Write-Host "Test incremental raw size: $bytes bytes"
+          Add-Content $env:GITHUB_STEP_SUMMARY "Test incremental raw size: $bytes bytes"
+          if ($env:CACHE_HIT -ne 'true' -and $env:CACHE_KEY -and $bytes -gt 0 -and $bytes -le 2GB) { 'save=true' >> $env:GITHUB_OUTPUT }
+      - name: Save bounded test incremental cache
+        if: success() && steps.incremental-size.outputs.save == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target/debug/incremental
+          key: ${{ steps.test-incremental.outputs.cache-primary-key }}
+      - name: Retain test logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-cargo-test-logs
+          path: ${{ runner.temp }}/bd-test-*.log
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Retain test compiler timings
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-cargo-test-timings
+          path: target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 3
+
+  argus:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact product tree
+        shell: pwsh
+        run: |
+          $tree = (git rev-parse 'HEAD^1^{tree}')
+          if ($LASTEXITCODE -or $tree -cne '9d20cd56d72648d78afa5f2f3261ab6f8c6b3410') { throw 'Unexpected verified product tree.' }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26.15.1'
+          package-manager-cache: false
+      - name: Install Argus Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install 1.101.0-x86_64-pc-windows-msvc --profile minimal --no-self-update
+      - name: Locate Argus Cargo dependency cache
+        id: argus-cache-home
+        shell: pwsh
+        run: |
+          $homePath = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+          "cargo-home=$homePath" >> $env:GITHUB_OUTPUT
+      - name: Restore Argus locked dependency downloads (no compiled binaries)
+        id: argus-deps
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            ${{ steps.argus-cache-home.outputs.cargo-home }}/registry/index
+            ${{ steps.argus-cache-home.outputs.cargo-home }}/registry/cache
+            ${{ steps.argus-cache-home.outputs.cargo-home }}/git/db
+          key: bd-argus-deps-v1-windows-2025-x64-rust-1.101.0-node-26.15.1-26c8fc16f6681c697356072d0cdd85b1fb129c412a8bef6f65f2178dd3692d26
+      - name: Build pinned patched Argus and corresponding source
+        shell: pwsh
+        run: ./scripts/stage-argus.ps1 -OutputDirectory argus-staging
+      - name: Measure Argus dependency download cache
+        id: argus-deps-size
+        if: success()
+        continue-on-error: true
+        shell: pwsh
+        env:
+          CACHE_HOME: ${{ steps.argus-cache-home.outputs.cargo-home }}
+          CACHE_HIT: ${{ steps.argus-deps.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.argus-deps.outputs.cache-primary-key }}
+        run: |
+          $sum = [long]0
+          foreach ($path in @('registry/index','registry/cache','git/db')) {
+            $dir = Join-Path $env:CACHE_HOME $path
+            if (Test-Path -LiteralPath $dir) { $sum += [long](Get-ChildItem -LiteralPath $dir -Recurse -Force -File -ErrorAction Stop | Measure-Object Length -Sum).Sum }
+          }
+          Write-Host "Argus dependency cache raw bytes: $sum"
+          Add-Content $env:GITHUB_STEP_SUMMARY "Argus dependency cache raw bytes: $sum"
+          if ($env:CACHE_HIT -ne 'true' -and $env:CACHE_KEY -and $sum -gt 0 -and $sum -le 1GB) { 'save=true' >> $env:GITHUB_OUTPUT }
+      - name: Save bounded Argus dependency download cache
+        if: success() && steps.argus-deps-size.outputs.save == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            ${{ steps.argus-cache-home.outputs.cargo-home }}/registry/index
+            ${{ steps.argus-cache-home.outputs.cargo-home }}/registry/cache
+            ${{ steps.argus-cache-home.outputs.cargo-home }}/git/db
+          key: ${{ steps.argus-deps.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-verified-argus-138-staging
+          path: argus-staging/
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    needs: argus
+    runs-on: windows-2025
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact product tree
+        shell: pwsh
+        run: |
+          $tree = (git rev-parse 'HEAD^1^{tree}')
+          if ($LASTEXITCODE -or $tree -cne '9d20cd56d72648d78afa5f2f3261ab6f8c6b3410') { throw 'Unexpected verified product tree.' }
+      - name: Validate Windows verification scripts
+        shell: pwsh
+        run: |
+          foreach ($file in @('scripts/ci/bd-rf-update-only-smoke.ps1','scripts/ci/bd-rf-ui-smoke.ps1')) {
+            $tokens = $null; $parseErrors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$parseErrors)
+            if ($parseErrors.Count) { $parseErrors | Format-List | Out-String | Write-Host; throw "PowerShell parse failure: $file" }
+          }
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --no-self-update
+          rustup default 1.101.0
+          rustc -Vv
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: bd-setup-release-x64
+          cache-on-failure: true
+          cache-bin: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bd-verified-argus-138-staging
+          path: argus-staging
+      - name: Windows x64 release build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $srcTree = (git rev-parse 'HEAD^1^{tree}')
+          if ($LASTEXITCODE -or $srcTree -cne '9d20cd56d72648d78afa5f2f3261ab6f8c6b3410') { throw 'Unexpected verified product source tree.' }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:BD_EXPLORER_EMBEDDED_ARGUS_SHA256 = (Get-FileHash argus-staging/Argus.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $argusManifest = Get-Content -LiteralPath argus-staging/Argus-bundle.json -Raw | ConvertFrom-Json
+          if ($argusManifest.build_metadata -cne 'bd-explorer.embedded.5' -or $argusManifest.modified_tree -cne 'b66f95f36f02772af2bddcb0c9ee714aea2c6473' -or $argusManifest.patch_sha256 -cne '7c573a2c18036abbab2a24797b2c9815b67aeb0300fc3b58f08d5a3e84fd28cc' -or $env:BD_EXPLORER_EMBEDDED_ARGUS_SHA256 -cne $argusManifest.binary_sha256) { throw 'Exact same-run patched Argus identity mismatch.' }
+          . ./scripts/verify-argus-staging.ps1
+          $null = Get-VerifiedArgusBundle 'argus-staging'
+          Add-Content $env:GITHUB_ENV "BD_EXPLORER_EMBEDDED_ARGUS_SHA256=$env:BD_EXPLORER_EMBEDDED_ARGUS_SHA256"
+          $oom = '(?i)rustc-LLVM ERROR: out of memory|LLVM ERROR: out of memory|memory allocation of \d+ bytes failed|fatal error LNK1102|fatal error C1060|os error 1455|ERROR_COMMITMENT_LIMIT|STATUS_COMMITMENT_LIMIT|STATUS_NO_MEMORY|the paging file is too small|not enough memory resources|not enough memory to complete this operation|0xc0000017|0xc000012d'
+          foreach ($jobs in @(4, 3, 2)) {
+            $env:CARGO_BUILD_JOBS = "$jobs"
+            $log = Join-Path $env:RUNNER_TEMP "bd-build-$jobs.log"
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            cargo build --release --locked --timings -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate -p rf-launcher 2>&1 | Tee-Object -FilePath $log | ForEach-Object { Write-Host $_ }
+            $code = $LASTEXITCODE
+            $timer.Stop()
+            $summary = "Cargo release: jobs=$jobs exit=$code elapsed=$([math]::Round($timer.Elapsed.TotalSeconds,3))s"
+            Write-Host $summary
+            Add-Content $env:GITHUB_STEP_SUMMARY $summary
+            if ($code -eq 0) { break }
+            if (!(Select-String -Path $log -Pattern $oom -Quiet) -or (Select-String -Path $log -Pattern '^\s*error\[E\d{4}\]' -Quiet)) { break }
+          }
+          exit $code
+      - name: Pack stable update only (no installer or portable)
+        id: stage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $null = New-Item -ItemType Directory -Path publish, update-deliverable
+          $out = 'target/release'
+          $expectedFiles = @(
+            "$out/bd-explorer-rf.exe", "$out/bd-explorer-rf-directlook.exe",
+            "$out/bd-explorer-rf-shellguard.exe", "$out/bd-explorer-rf-elevated.exe",
+            "$out/bd-explorer-rf-open.exe", "$out/rustyfiles_dialog.dll",
+            'LICENSE', 'THIRD-PARTY-NOTICES.md'
+          )
+          Copy-Item -LiteralPath $expectedFiles -Destination publish
+          ./scripts/add-argus-to-package.ps1 -BundleDirectory argus-staging -PackageDirectory publish
+          Copy-Item third_party_patches/argus/APACHE-2.0.txt publish/BD-Argus-integration-APACHE-2.0.txt
+          Copy-Item third_party_patches/argus/MTT-NOTICE.txt publish/BD-Argus-integration-NOTICE.txt
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+          $gpui = @(Get-ChildItem "$cargoHome/git/checkouts/rf-gpui-*/99997d0/LICENSE-APACHE" -File)
+          if ($gpui.Count -ne 1) { throw 'Pinned GPUI license not found in Cargo checkout.' }
+          Copy-Item -LiteralPath $gpui[0].FullName publish/GPUI-LICENSE-APACHE.txt
+          $gpuiNotice = Join-Path $gpui[0].DirectoryName 'NOTICE'
+          if (Test-Path -LiteralPath $gpuiNotice) { Copy-Item -LiteralPath $gpuiNotice publish/GPUI-NOTICE.txt }
+          dotnet tool install --tool-path "$env:RUNNER_TEMP/vpk" vpk --version 1.2.161
+          if ($LASTEXITCODE) { throw "vpk installation failed ($LASTEXITCODE)" }
+          $vpk = "$env:RUNNER_TEMP/vpk/vpk.exe"
+          $help = (& $vpk --skip-updates pack --help | Out-String)
+          if ($LASTEXITCODE -or $help -notmatch '(?i)--noInst\b' -or $help -notmatch '(?i)--noPortable\b') { throw 'Pinned Velopack lacks required installer/portable skip flags.' }
+          $manifest = Get-Content Cargo.toml -Raw
+          $version = [regex]::Match($manifest, '(?m)^version = "([^"]+)"').Groups[1].Value
+          if ($version -cne '1.3.8') { throw 'Unexpected update-only version' }
+          $launch = (Resolve-Path "$out/bd-explorer-rf-launcher.exe").Path
+          $hook = (Resolve-Path scripts/vpk-sign.ps1).Path
+          & $vpk --skip-updates --legacyConsole --yes pack --packId bd-explorer-rf --packVersion $version --packDir publish --mainExe bd-explorer-rf.exe --packTitle 'BD Explorer' --packAuthors 'BD Explorer' --icon crates/rf-app/assets/rustyfiles.ico --noInst --noPortable --signParallel 1 --signTemplate "powershell -NoProfile -ExecutionPolicy Bypass -File `"$hook`" `"$launch`" {{file}}"
+          if ($LASTEXITCODE) { throw "Update-only packaging failed ($LASTEXITCODE)" }
+          $forbidden = @(Get-ChildItem -LiteralPath Releases -Recurse -File | Where-Object {$_.Name -match '(?i)(?:Setup\.exe|\.msi|Portable\.zip|\.xz)$'})
+          if ($forbidden.Count) { throw "Forbidden installer/portable output generated: $($forbidden.Name -join ', ')" }
+          $feed = Get-Item -LiteralPath 'Releases/releases.win.json'
+          $full = @(Get-ChildItem 'Releases/*-full.nupkg' -File)
+          if ($full.Count -ne 1 -or @((Get-ChildItem 'Releases/*-delta.nupkg' -File)).Count) { throw 'Expected one full update nupkg and no delta packages.' }
+          $assets = @((Get-Content -LiteralPath $feed.FullName -Raw | ConvertFrom-Json).Assets)
+          $fullAsset = @($assets | Where-Object { $_.PackageId -ceq 'bd-explorer-rf' -and $_.Version -ceq $version -and $_.FileName -ceq $full[0].Name -and $_.Type -in @('Full',1) })
+          if ($fullAsset.Count -ne 1 -or $assets.Count -ne 1) { throw 'Unexpected full package manifest.' }
+          $fullSha = (Get-FileHash -LiteralPath $full[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if (!$fullAsset[0].SHA256 -or $fullSha -ne $fullAsset[0].SHA256 -or $full[0].Length -ne $fullAsset[0].Size) { throw 'Full package size or SHA-256 did not match feed.' }
+          Copy-Item -LiteralPath @($feed.FullName,$full[0].FullName) -Destination update-deliverable
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($full[0].FullName)
+          try {
+            if (@($zip.Entries | Where-Object {$_.FullName -match '(?i)splashimage|splash\.(webp|gif)$'}).Count) { throw 'Update package contains an old splash image.' }
+            $entry = $zip.GetEntry('lib/app/BD Explorer_ExecutionStub.exe')
+            if (!$entry) { throw 'Missing update package execution stub.' }
+            $stream=$entry.Open(); try { $hasher=[Security.Cryptography.SHA256]::Create();try{$stubHash=[Convert]::ToHexString($hasher.ComputeHash($stream))}finally{$hasher.Dispose()} } finally {$stream.Dispose()}
+            if ($stubHash -cne (Get-FileHash -LiteralPath $launch -Algorithm SHA256).Hash) { throw 'Execution stub not the verified project launcher.' }
+          } finally { $zip.Dispose() }
+          $report = [ordered]@{ source_commit=(git rev-parse 'HEAD^1');source_tree=(git rev-parse 'HEAD^1^{tree}');ci_commit=$env:GITHUB_SHA;version=$version;setup_generated=$false;portable_generated=$false;full_package=$full[0].Name;full_package_bytes=$full[0].Length;full_package_sha256=$fullSha;release_feed=$feed.Name;release_feed_sha256=(Get-FileHash -LiteralPath $feed.FullName -Algorithm SHA256).Hash.ToLowerInvariant();argus_manifest=Get-Content argus-staging/Argus-bundle.json -Raw | ConvertFrom-Json -AsHashtable }
+          $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath update-deliverable/build-proof.json -Encoding utf8NoBOM
+          Write-Host ($report | ConvertTo-Json -Compress)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: '18411033926'
+          repository: badung2/rustyfiles
+          run-id: '53162605448'
+          github-token: ${{ github.token }}
+          path: prior-setup
+      - name: Verify actual update from already released 1.3.7 (no new installer)
+        shell: pwsh
+        run: ./scripts/ci/bd-rf-update-only-smoke.ps1
+      - name: Retain disposable GUI verification
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-explorer-138-ui-proof
+          path: ui-proof/
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Upload verified update-only package, feed and internal proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-explorer-138-update-verified
+          path: update-deliverable/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain unverified candidate for diagnostics only
+        if: failure() && steps.stage.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-explorer-138-update-candidate-unverified
+          path: update-deliverable/
+          if-no-files-found: error
+          retention-days: 2
+      - name: Retain packaging logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-setup-build-logs
+          path: |
+            ${{ runner.temp }}/bd-build-*.log
+            ${{ runner.temp }}/bd-prior-setup.log
+            ${{ runner.temp }}/bd-native-apply.log
+            ${{ runner.temp }}/bd-upgrade-app.log
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Retain release compiler timings
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-cargo-release-timings
+          path: target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 3
