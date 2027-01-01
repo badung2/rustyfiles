@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use gpui::*;
+use rf_ui::FluentBuilder as _;
 use rf_ui::look::Popup;
 use rf_core::Entry;
 use rf_win::dock::island;
