@@ -16,7 +16,8 @@ use sha2::{Digest, Sha256};
 use windows::{
     core::{BOOL, PCWSTR, w},
     Win32::{
-        Foundation::{COLORREF, E_FAIL, HWND, LPARAM, HLOCAL, LocalFree},
+        Foundation::{COLORREF, E_FAIL, HWND, LPARAM, HLOCAL, LocalFree, POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
         Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1}},
         Storage::FileSystem::CreateDirectoryW,
         System::{Com::{CoCreateGuid, CoTaskMemFree}, SystemInformation::GetSystemDirectoryW},
@@ -149,6 +150,8 @@ fn launch(gate: &LaunchGate) -> io::Result<OwnedArgus> {
     fs::create_dir_all(&settings)?;
     fs::create_dir_all(&local)?;
     fs::write(settings.join("settings.json"), r#"{"onboarding":999,"seenVersion":"0.10.1","closeToTray":false,"trayVisible":false,"trayCard":false,"hotkeyEnabled":false,"updateCheck":false,"updateNotify":false}"#)?;
+    // Keep the embedded task manager free of its standalone GitHub star reminder.
+    fs::write(settings.join("preferences.json"), r#"{"values":{"star.remind":false}}"#)?;
     let mut system = [0u16; 32768];
     let len = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
     if len == 0 || len >= system.len() { return Err(io::Error::other("Windows system path unavailable")); }
@@ -235,8 +238,8 @@ pub(super) struct ArgusView {
     starting: bool,
     error: Option<io::ErrorKind>,
     guest: Option<OwnedArgus>,
-    // A hidden, non-GPUI top-level HWND keeps the child alive when a host window is destroyed.
-    parking: Option<HWND>,
+    // An owned, independent popup sits ABOVE the workspace's topmost DirectComposition target.
+    // The native child stays in it for the whole guest lifetime, and it is unowned when parked.
     panel: Option<HWND>,
     target: Option<HWND>,
     visible: bool,
@@ -271,14 +274,14 @@ impl ArgusView {
         self.hide();
         self.target = None;
         self.placed = None;
-        if let (Some(panel), Some(parking)) = (self.panel, self.parking) {
+        if let Some(panel) = self.panel {
             unsafe {
-                if GetParent(panel).ok() != Some(parking) {
-                    let _ = SetParent(panel, Some(parking));
-                    if GetParent(panel).ok() != Some(parking) {
+                // Owned windows close with the owner. Hide and detach first so
+                // that closing a workspace does not destroy the reusable guest.
+                if GetWindow(panel, GW_OWNER).ok().is_some_and(|h| !h.0.is_null()) {
+                    SetWindowLongPtrW(panel, GWLP_HWNDPARENT, 0);
+                    if GetWindow(panel, GW_OWNER).ok().is_some_and(|h| !h.0.is_null()) {
                         log::warn!("Argus tab: could not park native host");
-                        // Do not leave a running guest attached to a workspace
-                        // that may now destroy the panel and its descendants.
                         self.guest = None;
                         self.error = Some(io::ErrorKind::Other);
                     }
@@ -288,8 +291,12 @@ impl ArgusView {
     }
 
     fn hide(&mut self) {
-        if let Some(panel) = self.panel.filter(|_| self.visible) {
-            unsafe { let _ = ShowWindow(panel, SW_HIDE); }
+        if let Some(panel) = self.panel {
+            unsafe {
+                if self.visible || IsWindowVisible(panel).as_bool() {
+                    let _ = ShowWindow(panel, SW_HIDE);
+                }
+            }
         }
         self.visible = false;
     }
@@ -349,14 +356,16 @@ impl ArgusView {
             ).as_bool() {
                 return Err(Error::new(E_FAIL, "Argus DPI modes differ"));
             }
-            // Reparent this same-panel handle between workspaces; do not repeatedly
-            // reparent or re-create the cross-process Argus window itself.
-            let parking = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""),
+            // A child of the GPUI workspace is behind its topmost DComp target:
+            // the window and content washes were drawn OVER Argus, leaving only
+            // ~18% of its original contrast. Use the preview host's owned-popup
+            // pattern instead. Keep the popup unowned and hidden until positioned.
+            // Unlike a document preview, Argus needs keyboard focus on click, so
+            // do not add WS_EX_NOACTIVATE; showing it still never activates it.
+            let panel = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!(""),
                 WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 1, 1, None, None, None, None)?;
-            self.parking = Some(parking);
-            let panel = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!(""),
-                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 1, 1, Some(parking), None, None, None)?;
             self.panel = Some(panel);
+            rf_win::glass::exclude_from_capture(panel.0 as isize, true);
             let style = GetWindowLongPtrW(child, GWL_STYLE) as u32;
             let chrome = (WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0;
             SetWindowLongPtrW(child, GWL_STYLE, ((style & !chrome) | WS_CHILD.0) as isize);
@@ -380,11 +389,18 @@ impl ArgusView {
         if self.target != Some(parent) || self.error.is_some() { return; }
         let Some(child) = self.guest.as_ref().map(|g| HWND(g.hwnd as *mut _)) else { return };
         let px = |v: Pixels| (f32::from(v) * window.scale_factor()).round() as i32;
-        let area = [px(bounds.left()), px(bounds.top()), px(bounds.right()) - px(bounds.left()), px(bounds.bottom()) - px(bounds.top())];
-        if area[2] <= 0 || area[3] <= 0 {
+        let [x, y, width, height] = [px(bounds.left()), px(bounds.top()), px(bounds.right()) - px(bounds.left()), px(bounds.bottom()) - px(bounds.top())];
+        let mut at = POINT { x, y };
+        // Unlike a WS_CHILD, the popup is positioned in physical screen
+        // coordinates (also correct for a monitor with a negative origin).
+        if width <= 0 || height <= 0 || unsafe {
+            !IsWindowVisible(parent).as_bool() || IsIconic(parent).as_bool() || !ClientToScreen(parent, &mut at).as_bool()
+        } {
             self.hide();
+            self.placed = None;
             return;
         }
+        let area = [at.x, at.y, width, height];
         if self.panel.is_none() && let Err(e) = self.attach(parent, child) {
             log::warn!("Argus tab: {e}");
             self.park();
@@ -393,35 +409,76 @@ impl ArgusView {
             return;
         }
         let Some(panel) = self.panel else { return };
-        // Bounds are measured in the target window's own device pixels. The old
-        // canvas, if still queued, was rejected by the target check above.
+        // Retarget only the popup's owner, never the cross-process child or
+        // its renderer. Ownership keeps its Z-order grouped with the workspace.
         unsafe {
-            if GetParent(panel).ok() != Some(parent) {
+            let already_owned = GetWindow(panel, GW_OWNER).ok() == Some(parent);
+            if !already_owned {
                 self.hide();
-                let _ = SetParent(panel, Some(parent));
-                if GetParent(panel).ok() != Some(parent) {
-                    log::warn!("Argus tab: could not retarget native host");
+                SetWindowLongPtrW(panel, GWLP_HWNDPARENT, parent.0 as isize);
+                if GetWindow(panel, GW_OWNER).ok() != Some(parent) {
+                    log::warn!("Argus tab: could not retarget native popup");
                     self.park();
                     self.error = Some(io::ErrorKind::Other);
                     return;
                 }
                 self.placed = None;
             }
-        }
-        let [x, y, width, height] = area;
-        unsafe {
-            if self.placed != Some(area) {
-                let flags = SWP_NOACTIVATE | SWP_NOZORDER;
+            let shown = IsWindowVisible(panel).as_bool();
+            let mut rect = RECT::default();
+            let positioned = GetWindowRect(panel, &mut rect).is_ok()
+                && [rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top] == area;
+            let owner_topmost = GetWindowLongPtrW(parent, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            let popup_topmost = GetWindowLongPtrW(panel, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            if self.placed != Some(area) || !positioned || !shown || owner_topmost != popup_topmost {
+                let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
                 let frame = if self.placed.is_none() { SWP_FRAMECHANGED } else { SET_WINDOW_POS_FLAGS(0) };
-                let _ = SetWindowPos(panel, None, x, y, width, height, flags);
-                let _ = SetWindowPos(child, None, 0, 0, width, height, flags | SWP_ASYNCWINDOWPOS | frame);
+                if self.placed.is_none_or(|placed| placed[2..] != area[2..]) {
+                    let _ = SetWindowPos(child, None, 0, 0, width, height, flags | SWP_ASYNCWINDOWPOS | frame);
+                }
+                if !shown {
+                    let _ = ShowWindowAsync(child, SW_SHOWNOACTIVATE);
+                }
+                // Like preview_host::attach_and_position: put the popup right
+                // above its owner rather than raise it over another foreground app.
+                let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW;
+                let mut promote_temporarily = false;
+                let insert_after = if already_owned && shown && owner_topmost == popup_topmost {
+                    flags |= SWP_NOZORDER;
+                    None
+                } else {
+                    let above = GetWindow(parent, GW_HWNDPREV).ok().filter(|h| !h.0.is_null());
+                    match above {
+                        Some(h) if h == panel && owner_topmost == popup_topmost => {
+                            flags |= SWP_NOZORDER;
+                            None
+                        }
+                        Some(h) if h != panel && (owner_topmost || GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0) => Some(h),
+                        _ if owner_topmost => Some(HWND_TOPMOST),
+                        _ => {
+                            // The owner's the first ordinary window. Preserve
+                            // that band even when Windows refuses HWND_TOP to a
+                            // window without foreground activation.
+                            flags |= SWP_NOZORDER;
+                            promote_temporarily = true;
+                            None
+                        }
+                    }
+                };
+                if SetWindowPos(panel, insert_after, at.x, at.y, width, height, flags).is_err() {
+                    log::warn!("Argus tab: could not display native popup");
+                    self.park();
+                    self.error = Some(io::ErrorKind::Other);
+                    return;
+                }
+                if promote_temporarily {
+                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+                    let _ = SetWindowPos(panel, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+                    let _ = SetWindowPos(panel, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+                }
                 self.placed = Some(area);
             }
-            if !self.visible {
-                let _ = ShowWindowAsync(child, SW_SHOWNOACTIVATE);
-                let _ = ShowWindow(panel, SW_SHOWNOACTIVATE);
-                self.visible = true;
-            }
+            self.visible = IsWindowVisible(panel).as_bool();
         }
     }
 }
@@ -430,10 +487,8 @@ impl Drop for ArgusView {
     fn drop(&mut self) {
         self.stop();
         if let Some(panel) = self.panel.take() {
+            rf_win::glass::exclude_from_capture(panel.0 as isize, false);
             unsafe { let _ = DestroyWindow(panel); }
-        }
-        if let Some(parking) = self.parking.take() {
-            unsafe { let _ = DestroyWindow(parking); }
         }
     }
 }

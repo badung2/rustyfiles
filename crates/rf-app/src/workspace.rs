@@ -569,8 +569,7 @@ fn show_tab_drag_popup(
                 let mut hovered_ws: Option<WeakEntity<Workspace>> = None;
                 // the pointer's place in that window, for the split its edges make (discussion 3230)
                 let mut hovered_at: Option<Point<Pixels>> = None;
-                if !matches!(loc, Location::TaskManager)
-                    && under != 0
+                if under != 0
                     && under != owner_hwnd
                     && let Some(r) = under_rect
                 {
@@ -949,6 +948,9 @@ fn live_search_wait(kind: SearchKind) -> std::time::Duration {
 
 pub struct Workspace {
     tabs: Vec<Tab>,
+    /// Task Manager is a transient sidebar page, never a file tab or saved session entry.
+    task_manager_page: Option<Entity<FolderView>>,
+    task_manager_selected: bool,
     /// Compact overlay (small, always-on-top window): the placement to restore on exit.
     compact: Option<CompactRestore>,
     active: usize,
@@ -1215,6 +1217,13 @@ fn spawn_perf_badge_poll(cx: &mut Context<Workspace>) -> Task<()> {
 #[derive(Default)]
 pub struct OpenWorkspaces(Vec<(AnyWindowHandle, WeakEntity<Workspace>)>);
 impl Global for OpenWorkspaces {}
+
+/// Only one workspace may display the shared native Task Manager at a time.
+#[cfg(windows)]
+#[derive(Default)]
+struct TaskManagerPageOwner(Option<AnyWindowHandle>);
+#[cfg(windows)]
+impl Global for TaskManagerPageOwner {}
 
 /// The most recently activated main window's workspace, so Open / Save dialogs can auto-jump to its active folder (issue 5544).
 #[derive(Default)]
@@ -3088,7 +3097,7 @@ mod search_history_tests {
 
 /// The pages a window keeps in one tab: asked for again, the tab that shows them comes to the front (issues 281, 300, 1412).
 fn one_tab_per_window(loc: &Location) -> bool {
-    matches!(loc, Location::Settings | Location::RecycleBin | Location::Downloads | Location::WhatsNew | Location::TaskManager)
+    matches!(loc, Location::Settings | Location::RecycleBin | Location::Downloads | Location::WhatsNew)
 }
 
 /// Whether two places are the same one for a tab that is there already: equal, or This PC and Home when `this_pc_opens_home` turns
@@ -3121,7 +3130,7 @@ fn is_drive_root(path: &Path, drives: &[rf_win::Drive]) -> bool {
 /// no tab would open (issue 358): from them a new tab starts at Home. A search place is not copied either: opening it would
 /// run the same search a second time beside the first (issue 2942), so the new tab opens the folder the search started from.
 fn new_tab_start(current_folder: bool, front: Option<Location>) -> Location {
-    match front.filter(|loc| current_folder && !one_tab_per_window(loc)) {
+    match front.filter(|loc| current_folder && !one_tab_per_window(loc) && !matches!(loc, Location::TaskManager)) {
         Some(Location::Search { root, .. }) => Location::searched(root),
         Some(loc) => loc,
         None => Location::Home,
@@ -3278,6 +3287,7 @@ mod new_tab_tests {
         assert_eq!(new_tab_start(true, Some(Location::RecycleBin)), Location::Home);
         assert_eq!(new_tab_start(true, Some(Location::Downloads)), Location::Home);
         assert_eq!(new_tab_start(true, Some(Location::TaskManager)), Location::Home);
+        assert!(!one_tab_per_window(&Location::TaskManager), "Task Manager is a sidebar page, not a tab");
     }
 }
 
@@ -3657,8 +3667,7 @@ impl Workspace {
             Self::hide_window(window);
             if let Some(ws) = ws.upgrade() {
                 timed_close_step("saving the session and the settings", || ws.update(cx, |w, cx| {
-                    #[cfg(windows)]
-                    { argus_tab::park_for(window, cx); }
+                    w.leave_task_manager(window, cx);
                     w.save_session(window, cx);
                 }));
             }
@@ -3677,6 +3686,8 @@ impl Workspace {
 
         let mut this = Self {
             tabs: Vec::new(),
+            task_manager_page: None,
+            task_manager_selected: false,
             active: 0,
             closed: Vec::new(),
             places,
@@ -4218,6 +4229,7 @@ impl Workspace {
         if self.picker.is_some() || ix >= self.tabs.len() || self.tabs[ix].right.is_some() {
             return;
         }
+        let loc = if matches!(loc, Location::TaskManager) { Location::Home } else { loc };
         let view = self.new_view(loc, window, cx);
         view.update(cx, |v, _| v.dual = true);
         self.tabs[ix].left.update(cx, |v, _| v.dual = true);
@@ -4226,6 +4238,9 @@ impl Workspace {
     }
 
     fn active_tab(&self) -> &Entity<FolderView> {
+        if self.task_manager_selected && let Some(page) = &self.task_manager_page {
+            return page;
+        }
         self.tabs[self.active].view()
     }
 
@@ -4265,6 +4280,11 @@ impl Workspace {
     /// screen) and the file list, as Explorer's Tab does (issue 38: "TAB does not work anywhere"). A rename in the list keeps it.
     /// In the Open / Save dialog the name box is one of the stops, right after the list, as in Windows' own dialog.
     fn cycle_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_manager_selected {
+            if self.tabbar_focus.is_focused(window) { self.focus_active(window, cx); }
+            else { window.focus(&self.tabbar_focus, cx); }
+            return;
+        }
         if self.active_tab().read(cx).renaming.is_some() {
             // (in the rename box Tab goes on to the next item's name, issue 395)
             self.active_tab().update(cx, |v, cx| v.rename_step(forward, window, cx));
@@ -4325,6 +4345,10 @@ impl Workspace {
     }
 
     pub(crate) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_manager_selected {
+            window.focus(&self.sidebar_focus, cx);
+            return;
+        }
         let tab = self.active_tab().read(cx);
         let fh = tab.bin_settings_dialog(cx).map(|d| d.focus_handle(cx)).unwrap_or_else(|| tab.focus.clone());
         window.focus(&fh, cx);
@@ -4631,6 +4655,7 @@ impl Workspace {
 
     /// A tab for `loc` at the end of the strip, left in the background (no animation, the active tab stays).
     pub(crate) fn add_quiet_tab(&mut self, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
+        let loc = if matches!(loc, Location::TaskManager) { Location::Home } else { loc };
         let view = self.new_view(loc, window, cx);
         self.tabs.push(Tab::new(view));
     }
@@ -4667,7 +4692,7 @@ impl Workspace {
     /// A place of the sidebar in a tab of its own (the middle button, Ctrl+click, or a click with `sidebar_in_new_tab` on).
     fn open_place_tab(&mut self, loc: Location, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(loc, Location::TaskManager) {
-            self.open_tab_beside(loc, None, true, window, cx);
+            self.open_tab(loc, window, cx);
             return;
         }
         // Home and the Recycle Bin that are open already: their tab comes forward, no second one (issue 300)
@@ -4690,6 +4715,10 @@ impl Workspace {
     /// beside the current one" puts it right after the tab in front instead of at the end (#1783). Folders from outside the window (Win+E,
     /// another program) come this way too (issue 6505).
     fn open_tab_beside(&mut self, loc: Location, select: Option<String>, front: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(loc, Location::TaskManager) {
+            self.open_tab(loc, window, cx);
+            return;
+        }
         self.narrow_sidebar_open = false;
         #[cfg(target_os = "linux")]
         if self.open_pinned_address(&loc, Some(if front { FolderEvent::OpenInFrontTab } else { FolderEvent::OpenInBackgroundTab }), window, cx) {
@@ -4749,11 +4778,12 @@ impl Workspace {
     }
 
     pub fn open_tab(&mut self, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(windows)]
-        if matches!(loc, Location::TaskManager) && self.focus_existing_argus(window, cx) {
+        if matches!(loc, Location::TaskManager) {
             if self.tabs.is_empty() {
                 self.open_tab(Location::Home, window, cx);
             }
+            #[cfg(windows)]
+            self.show_task_manager(window, cx);
             return;
         }
         // Settings, the Recycle Bin and HyperDownload's page are one tab per window: a second request goes to the tab that is there
@@ -4832,6 +4862,7 @@ impl Workspace {
 
     /// Opens/closes the second pane of the current tab (it starts at the same folder).
     fn toggle_dual_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         let ix = self.active;
         if self.tabs[ix].right.is_some() {
             // the pane that stays: the left one, unless Settings says the left one goes, or the one not in use (discussion 970)
@@ -4866,6 +4897,7 @@ impl Workspace {
     /// tab with one pane gets its second pane first. Nothing is selected, on and off: the user's selection stays theirs ("Farklı
     /// olanları seç" selects what is worth copying when asked).
     fn toggle_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         let ix = self.active;
         if self.tabs[ix].right.is_none() {
             self.toggle_dual_pane(window, cx);
@@ -4895,6 +4927,7 @@ impl Workspace {
     /// "Farklı olanları seç": the active pane selects what is worth copying to the other one, the tab's comparison started first
     /// if it is not on. The other pane's selection is left as it is.
     fn select_compare_differences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         if !self.tabs[self.active].left.read(cx).is_compared() {
             self.toggle_compare(window, cx);
         }
@@ -4905,6 +4938,7 @@ impl Workspace {
     /// "Alt klasörleri de karşılaştır": the subfolders of the two panes compared too, or no longer; the tab's comparison started
     /// first if it is not on (and then the subfolders are switched on).
     fn compare_subfolders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         if !self.tabs[self.active].left.read(cx).is_compared() {
             self.toggle_compare(window, cx);
         }
@@ -4921,6 +4955,7 @@ impl Workspace {
     /// The files that only their contents can tell apart (same name, size and time in both panes) read and compared, the tab's
     /// comparison started first if it is not on.
     fn compare_contents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         if !self.tabs[self.active].left.read(cx).is_compared() {
             self.toggle_compare(window, cx);
         }
@@ -4952,6 +4987,7 @@ impl Workspace {
     }
 
     fn set_active_pane(&mut self, right: bool, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         let t = &mut self.tabs[self.active];
         if t.right.is_some() && t.right_active != right {
             t.right_active = right;
@@ -4970,6 +5006,10 @@ impl Workspace {
     /// Firefox's Ctrl+Tab and Windows' Alt+Tab go. As there, the tab reached opens when the keys are let go (issue 6412).
     fn step_recent_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         use crate::recent_tab_list::{Comes, RecentTabList, WAIT_MS, comes};
+        if self.task_manager_selected {
+            self.show_tab(self.active, window, cx);
+            return;
+        }
         if self.tabs.len() < 2 {
             return;
         }
@@ -5141,11 +5181,8 @@ impl Workspace {
         if ix >= self.tabs.len() {
             return;
         }
-        let other = ix != self.active;
-        #[cfg(windows)]
-        if !matches!(self.tabs[ix].left.read(cx).location(), Location::TaskManager) {
-            argus_tab::park_for(window, cx);
-        }
+        let was_task_manager = self.leave_task_manager(window, cx);
+        let other = ix != self.active || was_task_manager;
         self.filter_arrow_used = false;
         self.active = ix;
         self.tabs[ix].opener = None;
@@ -5287,17 +5324,13 @@ impl Workspace {
         if self.tabs.len() <= 1 {
             // the window can stay, its tab going Home (issue 456); a Home tab stays as it is
             if cx.global::<crate::settings::Settings>().last_tab_close == crate::settings::LastTabClose::Home {
+                if self.task_manager_selected {
+                    self.show_tab(self.active, window, cx);
+                }
                 if !matches!(self.active_tab().read(cx).location(), Location::Home) {
                     // (no other tab comes to the front here, so `show_tab` does not close them)
                     self.close_palettes();
-                    if matches!(self.active_tab().read(cx).location(), Location::TaskManager) {
-                        #[cfg(windows)]
-                        { argus_tab::park_for(window, cx); }
-                        self.active_tab().update(cx, |v, cx| v.replace_location(Location::Home, cx));
-                        self.focus_active(window, cx);
-                    } else {
-                        self.navigate(Location::Home, window, cx);
-                    }
+                    self.navigate(Location::Home, window, cx);
                 }
                 return;
             }
@@ -5305,18 +5338,13 @@ impl Workspace {
             // the last window must vanish at once, before the save and the indexer's shutdown (issue 3699).
             mark_closing(crate::look::window::hwnd_of(window));
             Self::hide_window(window);
-            #[cfg(windows)]
-            { argus_tab::park_for(window, cx); }
+            self.leave_task_manager(window, cx);
             self.save_session(window, cx);
             Self::release_preview_host(window);
             window.remove_window();
             return;
         }
         let tab = self.tabs.remove(ix);
-        #[cfg(windows)]
-        if matches!(tab.left.read(cx).location(), Location::TaskManager) {
-            argus_tab::park_for(window, cx);
-        }
         self.closed.push(tab.view().read(cx).location().clone());
         // a Settings or Recycle Bin tab of its own, closed while it is in front and still shows that page: the tab it was opened from
         let back = tab
@@ -5422,40 +5450,54 @@ impl Workspace {
     }
 
     #[cfg(windows)]
-    fn focus_existing_argus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(ix) = self.tab_showing(&Location::TaskManager, cx) {
-            self.activate(ix, window, cx);
-            return true;
-        }
+    fn show_task_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_some() { return; }
+        self.narrow_sidebar_open = false;
         let here = window.window_handle();
-        let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
-        for (handle, weak) in list.into_iter().filter(|(handle, _)| *handle != here) {
-            let Some(ws) = weak.upgrade() else { continue };
-            if !ws.read(cx).tabs.iter().any(|tab| matches!(tab.left.read(cx).location(), Location::TaskManager)) {
-                continue;
-            }
-            let activated = handle.update(cx, |_, w, cx| {
-                if going_away(crate::look::window::hwnd_of(w)) {
-                    return false;
-                }
-                let found = ws.update(cx, |ws, cx| {
-                    if let Some(ix) = ws.tab_showing(&Location::TaskManager, cx) {
-                        ws.activate(ix, w, cx);
-                        true
-                    } else {
-                        false
+        if self.task_manager_selected && cx.try_global::<TaskManagerPageOwner>().is_some_and(|o| o.0 == Some(here)) {
+            cx.notify();
+            return;
+        }
+        // Transfer the same guest to the requesting window, and restore the last file tab in the former owner.
+        let previous = cx.try_global::<TaskManagerPageOwner>().and_then(|o| o.0).filter(|h| *h != here);
+        if let Some(handle) = previous {
+            let ws = cx.try_global::<OpenWorkspaces>().and_then(|all| all.0.iter()
+                .find(|(h, _)| *h == handle).and_then(|(_, weak)| weak.upgrade()));
+            if let Some(ws) = ws {
+                let _ = handle.update(cx, |_, w, cx| {
+                    if !going_away(crate::look::window::hwnd_of(w)) {
+                        ws.update(cx, |old, cx| {
+                            if old.task_manager_selected { old.show_tab(old.active, w, cx); }
+                        });
                     }
                 });
-                if found {
-                    come_to_front(w);
-                }
-                found
-            });
-            if matches!(activated, Ok(true)) {
-                return true;
             }
         }
-        false
+        if self.task_manager_page.is_none() {
+            let page = self.new_view(Location::TaskManager, window, cx);
+            self.task_manager_page = Some(page);
+        }
+        self.task_manager_selected = true;
+        cx.default_global::<TaskManagerPageOwner>().0 = Some(here);
+        self.finish_address_edit();
+        self.close_palettes();
+        self.close_quick_look(cx);
+        self.search_mode = false;
+        self.restore_search_field(window, cx);
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn leave_task_manager(&mut self, _window: &Window, _cx: &mut Context<Self>) -> bool {
+        let selected = std::mem::take(&mut self.task_manager_selected);
+        #[cfg(windows)]
+        if selected {
+            argus_tab::park_for(_window, _cx);
+            if _cx.try_global::<TaskManagerPageOwner>().is_some_and(|o| o.0 == Some(_window.window_handle())) {
+                _cx.default_global::<TaskManagerPageOwner>().0 = None;
+            }
+        }
+        selected
     }
 
     /// A new tab asked for by the user (Ctrl+T, "+", the tab menu): Home, or the folder of the tab in front when the setting says so.
@@ -6437,6 +6479,7 @@ impl Workspace {
 
     /// The "Filter by" strip: typing filters this folder by name; closing clears the filter.
     fn toggle_filter_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         self.filter_bar = !self.filter_bar;
         self.filter_arrow_used = false;
         if self.filter_bar {
@@ -6456,7 +6499,7 @@ impl Workspace {
     }
 
     fn render_filter_bar(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.filter_bar {
+        if self.task_manager_selected || !self.filter_bar {
             return None;
         }
         self.apply_choices(cx);
@@ -6511,13 +6554,12 @@ impl Workspace {
     fn navigate(&mut self, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
         self.narrow_sidebar_open = false;
         if matches!(loc, Location::TaskManager) {
-            self.open_tab_beside(loc, None, true, window, cx);
+            self.open_tab(loc, window, cx);
             return;
         }
-        // File navigation should not replace the task-manager tab.
-        if matches!(self.active_tab().read(cx).location(), Location::TaskManager) {
-            self.open_tab_beside(loc, None, true, window, cx);
-            return;
+        // Leave the sidebar page without replacing or opening an extra file tab.
+        if self.task_manager_selected {
+            self.show_tab(self.active, window, cx);
         }
         // a pinned folder of a network share has no path before the share is connected (issue 6358)
         #[cfg(target_os = "linux")]
@@ -6586,6 +6628,7 @@ impl Workspace {
     }
 
     fn toggle_shelf(&mut self, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         self.shelf_open = !self.shelf_open;
         if self.shelf_open {
             self.shelf.update(cx, |s, cx| s.prune(cx));
@@ -6713,7 +6756,7 @@ impl Workspace {
                 Some(h) => format!("{title}  @{h}"),
                 None => title,
             };
-            let active = i == self.active;
+            let active = i == self.active && !self.task_manager_selected;
             let pinned = tab.pinned;
             let row = h_flex()
                 .id(("tab-dd-row", i))
@@ -6863,6 +6906,7 @@ impl Workspace {
     /// The folder of the pane in use in the other pane too, to go on from there to a place near it (issue 2881). The keyboard stays
     /// where it is. A tab with one pane is split, and its new pane starts in that folder anyway.
     fn show_in_other_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         if self.tabs[self.active].right.is_none() {
             return self.toggle_dual_pane(window, cx);
         }
@@ -6879,6 +6923,7 @@ impl Workspace {
 
     /// Closes the focused pane of a split tab; the other one stays.
     fn close_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         let t = &mut self.tabs[self.active];
         let Some(right) = t.right.take() else { return };
         if !t.right_active {
@@ -6980,6 +7025,7 @@ impl Workspace {
     }
 
     fn with_tab(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut FolderView, &mut Context<FolderView>)) {
+        if self.task_manager_selected { return; }
         self.active_tab().clone().update(cx, f);
     }
 
@@ -6990,6 +7036,7 @@ impl Workspace {
     }
 
     fn nav_history(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut FolderView, &mut Context<FolderView>)) {
+        if self.task_manager_selected { self.show_tab(self.active, window, cx); return; }
         let before = self.active_tab().read(cx).location().clone();
         self.with_tab(cx, f);
         if *self.active_tab().read(cx).location() != before {
@@ -7131,7 +7178,7 @@ impl Workspace {
     /// Both search modes use the same debounce and the same pane-specific cancellation. Enter bypasses the wait.
     fn schedule_live_search(&mut self, cx: &mut Context<Self>) {
         self.live_search = None;
-        if self.tabs.is_empty() || self.search.read(cx).is_composing() { return; }
+        if self.task_manager_selected || self.tabs.is_empty() || self.search.read(cx).is_composing() { return; }
         let q = self.search.read(cx).value().trim().to_string();
         if q.is_empty() {
             self.clear_search_results(cx);
@@ -7193,6 +7240,7 @@ impl Workspace {
 
     /// Searches now; an identical completed search is not started twice when Enter follows the debounce.
     fn run_search(&mut self, q: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         if self.search.read(cx).is_composing() { return; }
         self.live_search = None;
         if q.is_empty() {
@@ -7587,8 +7635,8 @@ impl Workspace {
             } else {
                 0.
             };
-            let active = i == self.active;
-            let show_divider = !active && i + 1 < tab_count && i + 1 != self.active;
+            let active = i == self.active && !self.task_manager_selected;
+            let show_divider = !active && i + 1 < tab_count && (self.task_manager_selected || i + 1 != self.active);
             let black = crate::settings::theme_override() == crate::settings::ThemePref::Black;
             let tab_paint = inactive_tab_paint(p, inactive_tab_style, black, show_divider);
             // (one closed shape over glass too: a selected tab open at its bottom looked cut off where nothing under the strip
@@ -8306,8 +8354,8 @@ impl Workspace {
             Some((l, r, _)) => format!("{l} | {r}").into(),
             None => path_title.clone().unwrap_or_else(|| title.clone().into()),
         };
-        let active = i == self.active;
-        let show_divider = !active && i + 1 < tab_count && i + 1 != self.active;
+        let active = i == self.active && !self.task_manager_selected;
+        let show_divider = !active && i + 1 < tab_count && (self.task_manager_selected || i + 1 != self.active);
         let black = crate::settings::theme_override() == crate::settings::ThemePref::Black;
         let tab_paint = inactive_tab_paint(p, inactive_tab_style, black, show_divider);
         let drag = TabDrag {
@@ -9468,27 +9516,13 @@ impl Workspace {
                             // (set to Home it stayed open on Home, issue 1294)
                             // `remove_window` below does not go through `on_window_should_close`, so hide here (issue 3699).
                             mark_closing(crate::look::window::hwnd_of(window));
-                            #[cfg(windows)]
-                            argus_tab::park_for(window, cx);
+                            this.leave_task_manager(window, cx);
                             Self::hide_window(window);
                             this.save_session(window, cx);
                             Self::release_preview_host(window);
                             window.remove_window();
                         } else {
                             this.release_tab(ix, window, cx);
-                        }
-                        #[cfg(windows)]
-                        if matches!(loc, Location::TaskManager) {
-                            cx.defer(move |cx| {
-                                let _ = handle.update(cx, |_, w, cx| {
-                                    ws.update(cx, |t, cx| {
-                                        t.open_tab(Location::TaskManager, w, cx);
-                                        t.tab_landed();
-                                    });
-                                    w.activate_window();
-                                });
-                            });
-                            return;
                         }
                         let _ = handle.update(cx, |_, w, cx| {
                             ws.update(cx, |t, cx| match split.filter(|(over, _)| *over == cx.weak_entity()) {
@@ -9621,7 +9655,7 @@ impl Workspace {
         let has_settings_button = cx.global::<crate::settings::Settings>().toolbar_extra.iter().any(|k| k == "settings");
         let chrome = toolbar_chrome(available_width, explorer_look, has_settings_button);
         let tab = self.active_tab().read(cx);
-        let can_back = tab.can_back(cx);
+        let can_back = self.task_manager_selected || tab.can_back(cx);
         let can_fwd = tab.can_forward(cx);
         let loc = tab.location().clone();
         let can_up = loc.parent().is_some();
@@ -9791,6 +9825,7 @@ impl Workspace {
     }
 
     fn enter_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         // A cloud folder has no index root. An empty root would search every local drive.
         if self.active_tab().read(cx).location().cloud_address().is_some() {
             self.finish_address_edit();
@@ -9806,6 +9841,7 @@ impl Workspace {
     }
 
     fn prepare_search_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         if self.search_mode {
             return;
         }
@@ -9855,6 +9891,7 @@ impl Workspace {
     }
 
     fn clear_search_results(&mut self, cx: &mut Context<Self>) {
+        if self.task_manager_selected { return; }
         self.live_search = None;
         if let Some(tab) = self.tabs.get(self.active).map(|t| t.view().clone()) {
             tab.update(cx, |v, cx| {
@@ -12186,24 +12223,6 @@ impl Workspace {
                 bottom.push(row.into_any_element());
             }
         }
-        // Task Manager is a sidebar destination, never part of the new-tab button.
-        // Keep it directly above the Recycle Bin in the standard bottom layout.
-        #[cfg(windows)]
-        if self.picker.is_none() {
-            bottom.push(self.sidebar_item(
-                "sb-task-manager".into(),
-                L::Activity,
-                p.text_secondary,
-                t!("Görev Yöneticisi").into(),
-                Location::TaskManager,
-                cur == Location::TaskManager,
-                false,
-                None,
-                p,
-                cx,
-                &[],
-            ).into_any_element());
-        }
         // (it can be left out, Settings › Appearance › Sidebar sections: discussion 720)
         if bin_layout.recycle_in_list || bin_layout.recycle_at_bottom {
             let row = self.sidebar_item(
@@ -12224,6 +12243,24 @@ impl Workspace {
             } else {
                 bottom.push(row.into_any_element());
             }
+        }
+        // Task Manager is a sidebar destination, never part of the new-tab button.
+        // Keep it directly below the Recycle Bin, before Settings in the standard bottom layout.
+        #[cfg(windows)]
+        if self.picker.is_none() {
+            bottom.push(self.sidebar_item(
+                "sb-task-manager".into(),
+                L::Activity,
+                p.text_secondary,
+                t!("Görev Yöneticisi").into(),
+                Location::TaskManager,
+                cur == Location::TaskManager,
+                false,
+                None,
+                p,
+                cx,
+                &[],
+            ).into_any_element());
         }
         if rail_peek {
             col = self.append_tree(col, &cur, shown_elsewhere, rail, p, cx);
@@ -14775,7 +14812,13 @@ impl Render for Workspace {
             window.set_rem_size(px(rem));
         }
         self.end_tab_drag_hints(cx);
-        if let Some(tab) = self.tabs.get(self.active).map(|t| t.view().clone()) {
+        // A delayed redraw of the former owner must never take back the shared native guest.
+        #[cfg(windows)]
+        if self.task_manager_selected && !cx.try_global::<TaskManagerPageOwner>().is_some_and(|o| o.0 == Some(window.window_handle())) {
+            self.leave_task_manager(window, cx);
+        }
+        if !self.tabs.is_empty() {
+            let tab = self.active_tab().clone();
             let now = (tab.entity_id(), tab.read(cx).location().clone());
             if self.search_field_place.as_ref() != Some(&now) {
                 self.restore_search_field(window, cx);
@@ -14783,7 +14826,7 @@ impl Render for Workspace {
         }
         let dialogs = self.dialogs(window, cx);
         let dialog_closed = self.dialog_keyboard.open && dialogs.is_empty();
-        let list = self.tabs.get(self.active).map(|t| t.view().read(cx).focus.downgrade());
+        let list = if self.task_manager_selected { Some(self.sidebar_focus.downgrade()) } else { self.tabs.get(self.active).map(|t| t.view().read(cx).focus.downgrade()) };
         let now = window.focused(cx).map(|f| f.downgrade());
         if dialog_closed {
             // (the folder tree of a window that was made narrow behind the dialog is hidden, and no key reaches what is not drawn)
@@ -15291,7 +15334,7 @@ impl Render for Workspace {
         // as Windows' own titles have ("Downloads - File Explorer"); the em dash was the odd one out on the taskbar
         // and in Alt+Tab (discussion 861, issue #4851).
         let folder_title = self.active_tab().read(cx).title(cx);
-        let title = window_title_for(self.tabs[self.active].name.as_deref(), &folder_title, cx.global::<crate::settings::Settings>().hide_app_name_in_title, crate::brand::display_name());
+        let title = window_title_for(if self.task_manager_selected { None } else { self.tabs[self.active].name.as_deref() }, &folder_title, cx.global::<crate::settings::Settings>().hide_app_name_in_title, crate::brand::display_name());
         if title != self.last_title {
             window.set_window_title(&title);
             self.last_title = title;
@@ -15510,10 +15553,14 @@ impl Render for Workspace {
         };
         #[cfg(windows)]
         let content = {
-            let task_here = matches!(self.active_tab().read(cx).location(), Location::TaskManager);
+            let task_here = self.task_manager_selected;
+            // The guest popup lies above the GPUI scene. Temporarily park it
+            // while app-owned panels or menus need that content area.
             let blocked = !dialogs.is_empty() || self.popups_open(cx)
                 || self.palette.is_some() || self.quick_jump.is_some()
-                || self.tab_dropdown_open || cx.has_active_drag();
+                || self.tab_dropdown_open || cx.has_active_drag()
+                || peek.is_some() || narrow_drawer.is_some()
+                || self.recent_list.is_some() || self.quick_look.is_some();
             if task_here && !going_away(crate::look::window::hwnd_of(window)) {
                 let view = argus_tab::view(cx);
                 view.update(cx, |view, _| view.allow_in(window, !blocked));
@@ -15554,7 +15601,7 @@ impl Render for Workspace {
             self.preview_w,
             main_row_width,
         );
-        let shelf_w = shelf_width(self.shelf_open, main_row_width, right_preview_width);
+        let shelf_w = shelf_width(self.shelf_open && !self.task_manager_selected, main_row_width, right_preview_width);
         let shelf = shelf_w.map(|width| {
             div()
                 .w(px(width))
@@ -15826,8 +15873,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleHidden, _, cx| this.with_tab(cx, |v, cx| v.toggle_hidden(cx))))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &NewWindow, window, cx| {
-                // New window at the current folder, offset from this one.
-                let loc = this.active_tab().read(cx).location().clone();
+                // New window at the current file folder, even while the sidebar page is showing.
+                let loc = this.tabs[this.active].view().read(cx).location().clone();
                 let mut b = window.bounds();
                 b.origin.x += px(36.);
                 b.origin.y += px(36.);
@@ -15846,7 +15893,7 @@ impl Render for Workspace {
                     return;
                 }
                 let i = this.active;
-                this.close_tab(i, window, cx)
+                if this.task_manager_selected { this.show_tab(i, window, cx) } else { this.close_tab(i, window, cx) }
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| {
                 let n = this.tabs.len();
