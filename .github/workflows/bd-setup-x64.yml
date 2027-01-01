@@ -1,0 +1,188 @@
+name: BD Explorer 1.3.8 retained-binary update-only packaging
+# Exact retained binary; no Cargo. Official --noInst skips setup, temporary portable discarded before upload.
+on:
+  push:
+    branches:
+      - bd-setup-win-x64-20270101
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: bd-rf-138-retained-package
+  cancel-in-progress: false
+
+env:
+  BD_VERSION: '1.3.8'
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact product tree
+        shell: pwsh
+        run: |
+          $tree = (git rev-parse 'HEAD^1^{tree}')
+          if ($LASTEXITCODE -or $tree -cne '9d20cd56d72648d78afa5f2f3261ab6f8c6b3410') { throw 'Unexpected verified product tree.' }
+      - name: Validate Windows verification scripts
+        shell: pwsh
+        run: |
+          foreach ($file in @('scripts/ci/bd-rf-update-only-smoke.ps1','scripts/ci/bd-rf-ui-smoke.ps1')) {
+            $tokens = $null; $parseErrors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$parseErrors)
+            if ($parseErrors.Count) { $parseErrors | Format-List | Out-String | Write-Host; throw "PowerShell parse failure: $file" }
+          }
+      - name: Validate pinned Velopack noInst flag
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --tool-path "$env:RUNNER_TEMP/vpk" vpk --version 1.2.161
+          if ($LASTEXITCODE) { throw "vpk installation failed ($LASTEXITCODE)" }
+          $vpk = "$env:RUNNER_TEMP/vpk/vpk.exe"
+          $stdout = Join-Path $env:RUNNER_TEMP 'vpk-help-stdout.txt'
+          $stderr = Join-Path $env:RUNNER_TEMP 'vpk-help-stderr.txt'
+          $found=$false
+          foreach ($cli in @(
+            @('--legacyConsole','--skip-updates','pack','-H'),
+            @('--legacyConsole','--skip-updates','pack','--help'),
+            @('--legacyConsole','--skip-updates','-H')
+          )) {
+            $p=Start-Process -FilePath $vpk -ArgumentList $cli -NoNewWindow -PassThru -Wait -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $help=((Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue))
+            Write-Host "vpk help process exit=$($p.ExitCode), captured chars=$($help.Length)"
+            if ($help -match '(?i)--noInst\b' -and $help -match '(?i)--outputDir\b') {
+              $found=$true
+              $help -split "\r?\n" | Where-Object {$_ -match '(?i)--noInst|--noPortable'}
+              break
+            }
+          }
+          if (!$found) { throw 'Cannot verify pinned vpk noInst/outputDir flags; no pack attempted.' }
+          Add-Content $env:GITHUB_ENV "BD_VPK_EXE=$vpk"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: '18416109054'
+          repository: badung2/rustyfiles
+          run-id: '53174614120'
+          github-token: ${{ github.token }}
+          path: payload-input
+      - name: Verify all retained compiled bytes independently, no Cargo
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $proofPath = 'payload-input/publish-payload-proof.json'
+          if ((Get-FileHash -LiteralPath $proofPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne '76a56e6d6d60ca7c8fdf9a0441b8fc2bb84943c08a0ec5790d7cdefb57045799') { throw 'Retained compiled manifest digest differs' }
+          $proof = Get-Content -LiteralPath $proofPath -Raw | ConvertFrom-Json
+          if ($proof.source_commit -cne 'f7d175255cae0f09441adb6d70c3d4158d48543f' -or $proof.source_tree -cne '9d20cd56d72648d78afa5f2f3261ab6f8c6b3410' -or $proof.ci_commit -cne '13f51887ba77a6bf136504066147a6cdda95eaef') { throw 'Unexpected compiled source identity' }
+          $root = (Resolve-Path 'payload-input/publish').Path
+          $names = @(Get-ChildItem -LiteralPath $root -File -Recurse | ForEach-Object {[IO.Path]::GetRelativePath($root,$_.FullName).Replace('\','/')})
+          if ($names.Count -ne 16 -or $proof.files.Count -ne 16 -or (Compare-Object $names $proof.files.name -CaseSensitive)) { throw 'Compiled payload members differ' }
+          foreach ($file in $proof.files) {
+            if ($file.name -match '(?:^|/)\.\.(?:/|$)' -or [IO.Path]::IsPathRooted($file.name)) { throw 'Unsafe payload member' }
+            $item = Get-Item -LiteralPath (Join-Path $root $file.name)
+            if ($item.Length -ne $file.bytes -or (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $file.sha256) { throw "Compiled payload bytes differ: $($file.name)" }
+          }
+          if ((Get-FileHash -LiteralPath 'payload-input/bd-explorer-rf-launcher.exe' -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'cc127ea2bb250bc5850b406af55ab55acace74158de8a22041207bf5b6ba918c') { throw 'Retained launcher differs' }
+          Copy-Item -LiteralPath $root -Destination publish -Recurse
+          $null=New-Item -ItemType Directory -Path update-deliverable
+          $env:BD_EXPLORER_EMBEDDED_ARGUS_SHA256 = 'acfcf571e1da961195899e1816795ba0d4982ff597c4c70c19d18fb6de042ad3'
+          . ./scripts/verify-argus-staging.ps1
+          $null = Get-VerifiedArgusBundle 'publish/argus'
+          Add-Content $env:GITHUB_ENV "BD_EXPLORER_EMBEDDED_ARGUS_SHA256=$env:BD_EXPLORER_EMBEDDED_ARGUS_SHA256"
+          Write-Host "Verified exact retained compile/launcher/Argus bytes; no compiler invoked."
+      - name: Pack stable update with official noInst; remove temporary portable byproduct
+        id: stage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vpk = $env:BD_VPK_EXE
+          if (!(Test-Path -LiteralPath $vpk -PathType Leaf)) { throw 'Previously verified pinned VPK unavailable' }
+          $manifest = Get-Content Cargo.toml -Raw
+          $version = [regex]::Match($manifest, '(?m)^version = "([^"]+)"').Groups[1].Value
+          if ($version -cne '1.3.8') { throw 'Unexpected update-only version' }
+          $launch = (Resolve-Path "payload-input/bd-explorer-rf-launcher.exe").Path
+          $hook = (Resolve-Path scripts/vpk-sign.ps1).Path
+          $releaseDir = Join-Path $env:RUNNER_TEMP "bd-138-vpk-update-only"
+          if (Test-Path -LiteralPath $releaseDir) { throw "Unexpected output directory" }
+          # Upstream v1.2.161 validator rejects combining the hidden flags. noInst explicitly gates setup creation.
+          & $vpk --skip-updates --legacyConsole --yes pack --packId bd-explorer-rf --packVersion $version --packDir publish --mainExe bd-explorer-rf.exe --packTitle 'BD Explorer' --packAuthors 'BD Explorer' --icon crates/rf-app/assets/rustyfiles.ico --outputDir "$releaseDir" --noInst --signParallel 1 --signTemplate "powershell -NoProfile -ExecutionPolicy Bypass -File `"$hook`" `"$launch`" {{file}}"
+          if ($LASTEXITCODE) { throw "Update-only packaging failed ($LASTEXITCODE)" }
+          $forbidden = @(Get-ChildItem -LiteralPath $releaseDir -Recurse -File | Where-Object {$_.Name -match '(?i)(?:\.exe|\.msi|\.xz)$'})
+          if ($forbidden.Count) { throw "Forbidden installer output generated: $($forbidden.Name -join ', ')" }
+          $tempPortables = @(Get-ChildItem -LiteralPath $releaseDir -File | Where-Object {$_.Name -match '(?i)-Portable\.zip$'})
+          if ($tempPortables.Count -ne 1) { throw 'Unexpected temporary portable output count; inspect pinned CLI result' }
+          Write-Host ("Official CLI generated only one internal portable byproduct, {0} bytes; deleting immediately" -f $tempPortables[0].Length)
+          Remove-Item -LiteralPath $tempPortables[0].FullName -Force
+          if (Test-Path -LiteralPath $tempPortables[0].FullName) { throw 'Temporary portable deletion failed' }
+          $feed = Get-Item -LiteralPath (Join-Path $releaseDir releases.win.json)
+          $full = @(Get-ChildItem -LiteralPath $releaseDir -Filter '*-full.nupkg' -File)
+          if ($full.Count -ne 1 -or @((Get-ChildItem -LiteralPath $releaseDir -Filter '*-delta.nupkg' -File)).Count) { throw 'Expected one full update nupkg and no delta packages.' }
+          $assets = @((Get-Content -LiteralPath $feed.FullName -Raw | ConvertFrom-Json).Assets)
+          $fullAsset = @($assets | Where-Object { $_.PackageId -ceq 'bd-explorer-rf' -and $_.Version -ceq $version -and $_.FileName -ceq $full[0].Name -and $_.Type -in @('Full',1) })
+          if ($fullAsset.Count -ne 1 -or $assets.Count -ne 1) { throw 'Unexpected full package manifest.' }
+          $fullSha = (Get-FileHash -LiteralPath $full[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if (!$fullAsset[0].SHA256 -or $fullSha -ne $fullAsset[0].SHA256 -or $full[0].Length -ne $fullAsset[0].Size) { throw 'Full package size or SHA-256 did not match feed.' }
+          Copy-Item -LiteralPath @($feed.FullName,$full[0].FullName) -Destination update-deliverable
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($full[0].FullName)
+          try {
+            if (@($zip.Entries | Where-Object {$_.FullName -match '(?i)splashimage|splash\.(webp|gif)$'}).Count) { throw 'Update package contains an old splash image.' }
+            $entry = $zip.GetEntry('lib/app/BD Explorer_ExecutionStub.exe')
+            if (!$entry) { throw 'Missing update package execution stub.' }
+            $stream=$entry.Open(); try { $hasher=[Security.Cryptography.SHA256]::Create();try{$stubHash=[Convert]::ToHexString($hasher.ComputeHash($stream))}finally{$hasher.Dispose()} } finally {$stream.Dispose()}
+            if ($stubHash -cne (Get-FileHash -LiteralPath $launch -Algorithm SHA256).Hash) { throw 'Execution stub not the verified project launcher.' }
+          } finally { $zip.Dispose() }
+          $report = [ordered]@{ source_commit=(git rev-parse 'HEAD^1');source_tree=(git rev-parse 'HEAD^1^{tree}');ci_commit=$env:GITHUB_SHA;version=$version;setup_generated=$false;portable_generated=$true;temporary_portable_removed=$true;portable_deliverable=$false;retained_payload_artifact=18416109054;retained_payload_ci_commit='13f51887ba77a6bf136504066147a6cdda95eaef';full_package=$full[0].Name;full_package_bytes=$full[0].Length;full_package_sha256=$fullSha;release_feed=$feed.Name;release_feed_sha256=(Get-FileHash -LiteralPath $feed.FullName -Algorithm SHA256).Hash.ToLowerInvariant();argus_manifest=Get-Content publish/argus/Argus-bundle.json -Raw | ConvertFrom-Json -AsHashtable }
+          $allowed=@("build-proof.json",$full[0].Name,$feed.Name)
+          if (@(Get-ChildItem -LiteralPath update-deliverable -File | Where-Object {$_.Name -notin $allowed}).Count) { throw "Unexpected update deliverable file" }
+          $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath update-deliverable/build-proof.json -Encoding utf8NoBOM
+          Write-Host ($report | ConvertTo-Json -Compress)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: '18411033926'
+          repository: badung2/rustyfiles
+          run-id: '53162605448'
+          github-token: ${{ github.token }}
+          path: prior-setup
+      - name: Verify actual update from already released 1.3.7 (no new installer)
+        shell: pwsh
+        run: ./scripts/ci/bd-rf-update-only-smoke.ps1
+      - name: Retain disposable GUI verification
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-explorer-138-ui-proof
+          path: ui-proof/
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Upload verified update-only package, feed and internal proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-explorer-138-update-verified
+          path: update-deliverable/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain unverified candidate for diagnostics only
+        if: failure() && steps.stage.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-explorer-138-update-candidate-unverified
+          path: update-deliverable/
+          if-no-files-found: error
+          retention-days: 2
+      - name: Retain packaging logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-setup-build-logs
+          path: |
+            ${{ runner.temp }}/bd-build-*.log
+            ${{ runner.temp }}/bd-prior-setup.log
+            ${{ runner.temp }}/bd-native-apply.log
+            ${{ runner.temp }}/bd-upgrade-app.log
+          if-no-files-found: ignore
+          retention-days: 3
