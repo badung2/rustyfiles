@@ -216,6 +216,7 @@ pub fn apply_import(text: String, dialogs: Option<bool>, take_programs: bool, cx
                 *s = new;
                 // An import is an explicit choice of settings, not a legacy default to migrate again.
                 s.date_format_default_migrated = true;
+                s.search_as_you_type_offered = true;
                 // this machine's window placement, session and private things
                 s.window = old.window;
                 s.session_tabs = old.session_tabs.clone();

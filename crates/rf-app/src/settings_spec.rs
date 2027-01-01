@@ -1694,7 +1694,11 @@ pub(crate) const MOVED_HERE: &[(crate::settings_nav::Sub, &str)] = &[
 
 /// The "Moved here from …" line of a page, while it is shown.
 pub(crate) fn moved_line(sub: crate::settings_nav::Sub) -> Option<String> {
-    if !trail_shown(env!("CARGO_PKG_VERSION"), MOVED_UNTIL) {
+    moved_line_at_version(sub, env!("CARGO_PKG_VERSION"))
+}
+
+fn moved_line_at_version(sub: crate::settings_nav::Sub, version: &str) -> Option<String> {
+    if !trail_shown(version, MOVED_UNTIL) {
         return None;
     }
     let (_, old) = MOVED_HERE.iter().find(|(s, _)| *s == sub)?;
@@ -2085,7 +2089,13 @@ impl Knob {
             assert!(subs.insert(*sub), "{sub:?} twice");
             assert!(en.contains(old), "{old} has no English");
         }
-        crate::dock_page::while_turkish(|| assert!(moved_line(crate::settings_nav::Sub::DockLeft).unwrap().contains("Dock: sol ada")));
+        crate::dock_page::while_turkish(|| {
+            use crate::settings_nav::Sub;
+            assert!(moved_line_at_version(Sub::DockLeft, MOVED_UNTIL).unwrap().contains("Dock: sol ada"));
+            assert!(moved_line_at_version(Sub::DockLeft, RENAMED_UNTIL).is_none());
+            assert!(moved_line_at_version(Sub::Overview, MOVED_UNTIL).is_none());
+            assert_eq!(moved_line(Sub::DockLeft).is_some(), trail_shown(env!("CARGO_PKG_VERSION"), MOVED_UNTIL));
+        });
         assert!(moved_line(crate::settings_nav::Sub::Overview).is_none());
     }
 }

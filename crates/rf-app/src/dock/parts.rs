@@ -335,11 +335,16 @@ mod tests {
         // the process holds after it
         let baseline = toml::Table::try_from(Settings::parse_lenient_pub(text).unwrap()).unwrap();
         let mine = toml::Table::try_from(Settings::parse_migrated(text).unwrap()).unwrap();
-        // (`adaptive_offered`, `background_offered`, `flight_offered`, `seasonal_reset_done` and `sidebar_devices_split` are other migrations' own changes, not
-        // part of this story)
+        // (`adaptive_offered`, `background_offered`, `flight_offered`, `seasonal_reset_done` and `sidebar_devices_split`, plus
+        // BD Explorer's date and search default markers, are other migrations' own changes, not part of this story.)
+        // Confirm the two new markers were written without weakening the exact dock-field assertion below.
+        for marker in ["date_format_default_migrated", "search_as_you_type_offered"] {
+            assert_eq!(baseline[marker].as_bool(), Some(false));
+            assert_eq!(mine[marker].as_bool(), Some(true));
+        }
         let mut changed: Vec<&str> = mine
             .iter()
-            .filter(|(k, v)| baseline.get(k.as_str()) != Some(*v) && !["adaptive_offered", "background_offered", "flight_offered", "seasonal_reset_done", "sidebar_devices_split"].contains(&k.as_str()))
+            .filter(|(k, v)| baseline.get(k.as_str()) != Some(*v) && !["adaptive_offered", "background_offered", "flight_offered", "seasonal_reset_done", "sidebar_devices_split", "date_format_default_migrated", "search_as_you_type_offered"].contains(&k.as_str()))
             .map(|(k, _)| k.as_str())
             .collect();
         changed.sort_unstable();
