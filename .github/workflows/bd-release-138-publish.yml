@@ -1,0 +1,43 @@
+name: BD Explorer 1.3.8 approved public release
+on:
+  push:
+    branches:
+      - bd-release-1.3.8-publish-20270102
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: bd-explorer-1.3.8-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'badung2/rustyfiles' && github.ref == 'refs/heads/bd-release-1.3.8-publish-20270102'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm exact public product source and syntax
+        run: |
+          test "$(git rev-parse 'HEAD^1')" = 'f7d175255cae0f09441adb6d70c3d4158d48543f'
+          test "$(git rev-parse 'HEAD^1^{tree}')" = '9d20cd56d72648d78afa5f2f3261ab6f8c6b3410'
+          python3 -m py_compile scripts/ci/bd-publish-138.py
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: '18417245196'
+          repository: badung2/rustyfiles
+          run-id: '53176932648'
+          github-token: ${{ github.token }}
+          path: update-input
+      - name: Validate allowed assets, draft, verify draft, publish and check anonymous downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/bd-publish-138.py
+
