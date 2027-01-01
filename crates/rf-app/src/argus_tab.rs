@@ -16,14 +16,15 @@ use sha2::{Digest, Sha256};
 use windows::{
     core::{BOOL, PCWSTR, w},
     Win32::{
-        Foundation::{COLORREF, E_FAIL, HWND, LPARAM, HLOCAL, LocalFree, POINT, RECT},
+        Foundation::{COLORREF, E_FAIL, HWND, LPARAM, HLOCAL, LocalFree, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::ClientToScreen,
         Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1}},
         Storage::FileSystem::CreateDirectoryW,
         System::{Com::{CoCreateGuid, CoTaskMemFree}, SystemInformation::GetSystemDirectoryW},
         UI::{
             HiDpi::{AreDpiAwarenessContextsEqual, GetWindowDpiAwarenessContext},
-            Shell::{FOLDERID_ProgramData, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+            Input::KeyboardAndMouse::{GetFocus, SetFocus},
+            Shell::{DefSubclassProc, FOLDERID_ProgramData, KF_FLAG_DEFAULT, RemoveWindowSubclass, SetWindowSubclass, SHGetKnownFolderPath},
             WindowsAndMessaging::*,
         },
     },
@@ -246,6 +247,41 @@ pub(super) struct ArgusView {
     placed: Option<[i32; 4]>,
 }
 
+// A true user click activates the owned STATIC popup. Its default window
+// procedure gives keyboard focus to the popup rather than to its cross-process
+// child. Move that focus to Argus only after Windows has finished activation.
+const WM_ARGUS_CLICK_FOCUS: u32 = WM_APP + 1;
+
+unsafe extern "system" fn argus_panel_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, child: usize) -> LRESULT {
+    unsafe {
+        if msg == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(h, Some(argus_panel_proc), id);
+        } else if msg == WM_ARGUS_CLICK_FOCUS {
+            let guest = HWND(child as *mut _);
+            // Discard stale requests after tab switches, hiding, window close,
+            // or a click into a different application. Never activate a window
+            // or forward keys while it does not already have the foreground.
+            if GetForegroundWindow() == h && GetFocus() == h
+                && IsWindowVisible(h).as_bool() && IsWindowVisible(guest).as_bool()
+                && GetParent(guest).ok() == Some(h)
+                && GetWindow(h, GW_OWNER).ok().is_some_and(|owner| !owner.0.is_null())
+            {
+                // The cross-thread parent/child window relationship shares input.
+                let _ = SetFocus(Some(guest));
+            }
+            return LRESULT(0);
+        }
+        let result = DefSubclassProc(h, msg, wp, lp);
+        if msg == WM_ACTIVATE && (wp.0 & 0xffff) == WA_CLICKACTIVE as usize {
+            // WM_ACTIVATE's default procedure initially focuses the popup.
+            // Queue the transfer so no cross-process focus messages are sent
+            // reentrantly from inside Windows' own activation dispatch.
+            let _ = PostMessageW(Some(h), WM_ARGUS_CLICK_FOCUS, WPARAM(0), LPARAM(0));
+        }
+        result
+    }
+}
+
 impl ArgusView {
     fn stop(&mut self) {
         self.park();
@@ -379,6 +415,11 @@ impl ArgusView {
             let _ = SetParent(child, Some(panel));
             if GetParent(child).ok() != Some(panel) {
                 return Err(Error::new(E_FAIL, "Argus could not attach to the tab"));
+            }
+            // Subclass only our own native host; never hook or alter the guest
+            // window procedure running in another process.
+            if !SetWindowSubclass(panel, Some(argus_panel_proc), 1, child.0 as usize).as_bool() {
+                return Err(Error::new(E_FAIL, "Argus could not install its input focus bridge"));
             }
         }
         Ok(())
