@@ -40,7 +40,7 @@ pub(crate) const MOST_ASKED: [Tile; 12] = [
     tile("preset:run_mode", Some("rustyfiles nasıl çalışsın"), Some(Sub::WindowsExplorer)),
     tile("preset:glass", Some("Cam"), Some(Sub::AppearanceGlass)),
     tile("dock_magnify", None, None),
-    tile("beta_updates", Some("Güncellemeler"), None),
+    tile("action:manual_updates", Some("Güncellemeler"), Some(Sub::Updates)),
     tile("shell_taskbar_fully_hidden", None, None),
     tile("dock_hyperisland", None, None),
     // (the switcher's own switch since M28, the Alt+Tab page's hero)
@@ -124,7 +124,7 @@ fn value_and_control(id: &'static str, p: &Palette, s: &Settings, cx: &mut App) 
     match id {
         "preset:run_mode" => (run_mode_words_now(s, cx).unwrap_or_default().to_string(), None),
         "preset:glass" => (glass_preset_name(crate::glass_preset::of(s)).to_string(), Some(glass_preset_select(p, s))),
-        "beta_updates" => (t!("Sürümler sayfası").into(), None),
+        "action:manual_updates" => (t!("Sürümler sayfası").into(), None),
         "menu_show_all" => (on_off(s.menu_show_all).to_string(), Some(sw("menu-all", p, s.menu_show_all, |s, v| s.menu_show_all = v))),
         "launch_in_new_window" => (launch_window_choices().into_iter().find(|(c, _)| *c == s.launch_in_new_window).map(|(_, l)| l).unwrap_or_default(), Some(launch_window_control(p, s))),
         "desktop_live_wallpaper" => match crate::desktop_page::switch_of(s, id) {
@@ -493,6 +493,7 @@ pub(crate) fn note_changes(s: &Settings, cx: &mut App) {
 mod tests {
     use super::{FEATURES, MOST_ASKED, recorded, target, with_old_value};
     use crate::settings::Settings;
+    use crate::settings_nav::Sub;
     use crate::settings_spec::{Role, place_of};
 
     /// Guard 11 of the design (5.2) for the Overview (M26): every tile and chip mirrors a setting that exists, and goes to that
@@ -507,6 +508,12 @@ mod tests {
             if let Some(title) = t.title {
                 assert!(en.contains(title), "{title} has no English");
                 assert!(include_str!("settings_view.rs").contains(&format!("t!(\"{title}\")")), "{title} is the title of no row");
+            }
+            if t.id == "action:manual_updates" {
+                assert_eq!(sub, Sub::Updates);
+                assert_eq!(t.title, Some("Güncellemeler"));
+                assert_eq!(t.home, Some(Sub::Updates));
+                continue;
             }
             if t.id.starts_with("preset:") {
                 assert!(t.home.is_some() && t.title.is_some(), "{}: a preset names its page and its card", t.id);

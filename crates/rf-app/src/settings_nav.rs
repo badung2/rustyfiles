@@ -222,7 +222,7 @@ pub static SUBS: [SubInfo; 60] = [
     // System (design 1.11, M21): General's language and backup, the updates from About, Advanced's pages; the speed test is a part
     // of Diagnostics, the thumbnail cache of Performance, and "Developer" was named for what it held, the terminal and the editor
     s(Sub::GeneralLanguage, Cat::Advanced, L::Languages, "Dil ve bölge", "Arayüzün dili, tarih ve boyut biçimi", true),
-    s(Sub::Updates, Cat::Advanced, L::Download, "Güncellemeler", "Güncelleme denetimi, güncelleme kanalı, yenilikler", true),
+    s(Sub::Updates, Cat::Advanced, L::Download, "Güncellemeler", "Sürümler sayfası", true),
     s(Sub::GeneralBackup, Cat::Advanced, L::Archive, "Yedekleme ve sıfırlama", "Ayarları dışa ve içe aktarma, ayar dosyası, tümünü sıfırlama", true),
     s(Sub::Performance, Cat::Advanced, L::Gauge, "Performans", "Çizim yöntemi, küçük resim önbelleği", true),
     s(Sub::Admin, Cat::Advanced, L::ShieldCheck, "İzinler", "Yönetici izni gereken özellikler", true),
@@ -278,6 +278,11 @@ impl Place {
     }
 }
 
+/// The removed About and Help pages remain valid historical addresses, but never open an empty page.
+pub(crate) fn visible_place(place: Place) -> Place {
+    if place.cat == Cat::About { Place::sub(Sub::Updates) } else { place }
+}
+
 /// The place the old flat page is drawn on while the pages are split (and what a caller that still names a `Page` opens).
 pub fn from_old(page: Page) -> Place {
     Place::sub(match page {
@@ -322,7 +327,7 @@ pub fn place_from_arg(arg: &str) -> Target {
         None => (arg, None),
     };
     let name = name.trim().to_ascii_lowercase();
-    let place = (!name.is_empty()).then(|| place_of_name(&name));
+    let place = (!name.is_empty()).then(|| visible_place(place_of_name(&name)));
     Target { place, id }
 }
 
@@ -563,12 +568,17 @@ mod tests {
             // (a pair that names a page whose rows moved opens where they went: `MOVED`)
             let pair = format!("{}/{}", arg_of_cat(i.cat), arg_of(i.sub));
             let want = MOVED.iter().find(|m| m.0 == pair).map_or(i.sub, |m| m.1);
-            assert_eq!(place_from_arg(&pair).place, Some(Place::sub(want)), "{:?}", i.sub);
+            assert_eq!(place_from_arg(&pair).place, Some(visible_place(Place::sub(want))), "{:?}", i.sub);
         }
         // every category has at least one sub-page that is ready (else it would be an empty entry in the list); on Linux the Dock
         // and desktop's category has none since its Windows page left for "rustyfiles ve Windows" (M14), and the list leaves it out
         for (cat, _, _) in CATS {
-            assert!(!subs(cat).is_empty() || matches!(cat, Cat::Tabs | Cat::ContextMenu) || (cfg!(target_os = "linux") && cat == Cat::Shell), "{cat:?} has nothing ready");
+            if cat == Cat::About {
+                assert!(subs(cat).is_empty(), "BD Explorer keeps no About/Help entry");
+                assert_eq!(visible_place(Place::cat(cat)), Place::sub(Sub::Updates));
+            } else {
+                assert!(!subs(cat).is_empty() || matches!(cat, Cat::Tabs | Cat::ContextMenu) || (cfg!(target_os = "linux") && cat == Cat::Shell), "{cat:?} has nothing ready");
+            }
         }
     }
 
@@ -618,7 +628,7 @@ mod tests {
             ("about", Page::About),
             ("look", Page::Look),
         ] {
-            assert_eq!(open(arg), Some(from_old(page)), "--settings={arg}");
+            assert_eq!(open(arg), Some(visible_place(from_old(page))), "--settings={arg}");
         }
         // the three that named a whole page of many parts open the category now (its first page); General is gone (M21), its
         // name opens where Settings starts
@@ -774,7 +784,7 @@ mod tests {
         // (and each is a page of the new layout, opened by its address)
         for sub in NEW_SUBS {
             let page = New::ALL.iter().copied().find(|p| drawn_on(*p) == sub).unwrap_or_else(|| panic!("{sub:?} draws no page"));
-            assert_eq!(place_from_arg(page.address()).place, Some(Place::sub(sub)), "{}", page.address());
+            assert_eq!(place_from_arg(page.address()).place, Some(visible_place(Place::sub(sub))), "{}", page.address());
         }
         for (old, new, now, whole) in OLD_ARGS.iter().copied() {
             // (the Dock's pages on Linux: left out of the list, opened as their category by `open_place`)
@@ -789,12 +799,23 @@ mod tests {
                 let cat = addr.split('/').next().unwrap();
                 let first = New::ALL.iter().copied().find(|p| p.address() == cat || p.address().starts_with(&format!("{cat}/"))).unwrap();
                 assert_eq!(page, first, "{old} named a category: {new} is to be its successor's first page");
-                assert_eq!(Place::sub(now), Place::cat(cat_of(now)), "{old} named a category: it opens that category's first page");
+                assert_eq!(visible_place(Place::sub(now)), visible_place(Place::cat(cat_of(now))), "{old} named a category: it opens that category's first page");
             } else {
                 assert!(holds(now, page), "{old}: what {now:?} holds does not go to {new}");
             }
             let opened = place_from_arg(new).place.and_then(|p| p.sub).unwrap();
             assert!(holds(opened, page), "{new} opens {opened:?}, whose rows do not go to that page");
+        }
+    }
+
+    #[test]
+    fn old_about_and_help_addresses_open_manual_updates() {
+        assert!(subs(Cat::About).is_empty());
+        assert!(!on_this_system(Sub::About));
+        assert!(!on_this_system(Sub::GeneralStartup));
+        assert!(on_this_system(Sub::Updates));
+        for address in ["about", "about/about", "about/help", "system/updates"] {
+            assert_eq!(place_from_arg(address).place, Some(Place::sub(Sub::Updates)), "{address}");
         }
     }
 
@@ -811,9 +832,9 @@ mod tests {
         for page in New::ALL {
             let sub = drawn_on(page);
             assert!(holds(sub, page), "{page:?} is drawn on {sub:?}, whose rows do not go to it");
-            assert_eq!(place_from_arg(page.address()).place, Some(Place::sub(sub)), "{}", page.address());
+            assert_eq!(place_from_arg(page.address()).place, Some(visible_place(Place::sub(sub))), "{}", page.address());
             let caps = page.address().to_uppercase();
-            assert_eq!(place_from_arg(&caps).place, Some(Place::sub(sub)), "{caps}");
+            assert_eq!(place_from_arg(&caps).place, Some(visible_place(Place::sub(sub))), "{caps}");
         }
         for (name, first) in [("overview", New::Overview), ("home", New::Overview), ("windows", New::WindowsExplorer), ("preview", New::PreviewPane), ("system", New::Language)] {
             assert_eq!(place_from_arg(name).place, Some(Place::sub(drawn_on(first))), "--settings={name}");

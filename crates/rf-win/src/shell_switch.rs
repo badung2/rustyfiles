@@ -199,8 +199,9 @@ mod tests {
 
     #[test]
     fn a_shell_value_is_ours_when_it_names_the_guard_wherever_it_was_installed() {
-        assert!(is_ours(r#""C:\Users\Me\AppData\Local\rustyfiles\current\rustyfiles-shellguard.exe""#));
-        assert!(is_ours(r"D:\Apps\RUSTYFILES-SHELLGUARD.EXE"));
+        assert!(is_ours(r#""C:\Users\Me\AppData\Local\bd-explorer-rf\current\bd-explorer-rf-shellguard.exe""#));
+        assert!(!is_ours(r#""C:\Users\Me\AppData\Local\rustyfiles\current\rustyfiles-shellguard.exe""#));
+        assert!(is_ours(r"D:\Apps\BD-EXPLORER-RF-SHELLGUARD.EXE"));
         assert!(!is_ours("explorer.exe"));
         assert!(!is_ours(r"C:\Program Files\OtherShell\shell.exe"));
     }
@@ -214,11 +215,12 @@ mod tests {
 
     #[test]
     fn the_value_is_the_guard_in_quotes_and_is_recognised_either_way() {
-        let g = Path::new(r"C:\Users\Me\AppData\Local\rustyfiles\current\bd-explorer-rf-shellguard.exe");
-        assert_eq!(value_for(g), r#""C:\Users\Me\AppData\Local\rustyfiles\current\bd-explorer-rf-shellguard.exe""#);
+        let g = Path::new(r"C:\Users\Me\AppData\Local\bd-explorer-rf\current\bd-explorer-rf-shellguard.exe");
+        assert_eq!(value_for(g), r#""C:\Users\Me\AppData\Local\bd-explorer-rf\current\bd-explorer-rf-shellguard.exe""#);
         assert!(names_guard(&value_for(g), g));
-        assert!(names_guard(r"c:\users\me\appdata\local\rustyfiles\current\RUSTYFILES-SHELLGUARD.EXE", g));
+        assert!(names_guard(r"c:\users\me\appdata\local\bd-explorer-rf\current\BD-EXPLORER-RF-SHELLGUARD.EXE", g));
         assert!(!names_guard("explorer.exe", g));
+        assert!(!names_guard(r"c:\users\me\appdata\local\rustyfiles\current\RUSTYFILES-SHELLGUARD.EXE", g));
     }
 
     #[test]

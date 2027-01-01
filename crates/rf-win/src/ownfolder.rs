@@ -149,8 +149,9 @@ mod tests {
         assert!(must_leave(exe, Path::new(r"C:\Users\x\AppData\Local\bd-explorer-rf\current")));
         assert!(must_leave(exe, Path::new(r"C:\Users\x\AppData\Local\bd-explorer-rf\current\")));
         assert!(must_leave(exe, Path::new(r"\\?\C:\Users\x\AppData\Local\bd-explorer-rf\current")));
-        assert!(must_leave(exe, Path::new(r"c:\users\X\appdata\local\RUSTYFILES\Current")), "cases are not told apart");
+        assert!(must_leave(exe, Path::new(r"c:\users\X\appdata\local\BD-EXPLORER-RF\Current")), "cases are not told apart");
         assert!(must_leave(exe, Path::new(r"C:\Users\x\AppData\Local\bd-explorer-rf")), "the installation itself: an uninstall removes it");
+        assert!(!must_leave(exe, Path::new(r"C:\Users\x\AppData\Local\rustyfiles\current")), "an upstream installation is not ours");
         assert!(must_leave(exe, Path::new(r"C:/Users/x/AppData/Local/bd-explorer-rf/current")));
         // a terminal that starts `rustyfiles .` somewhere else means that folder
         assert!(!must_leave(exe, Path::new(r"C:\Users\x\Documents")));

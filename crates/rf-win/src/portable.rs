@@ -180,7 +180,8 @@ mod tests {
     fn only_a_copy_in_a_portable_folder_has_a_data_folder_of_its_own() {
         let marker = |root: &'static str| move |p: &Path| p == Path::new(root).join(".portable");
         let exe = Path::new(r"E:\Tools\bd-explorer-rf\current\bd-explorer-rf.exe");
-        assert_eq!(data_dir_for(exe, &marker(r"E:\Tools\rustyfiles")), Some(PathBuf::from(r"E:\Tools\rustyfiles\data")));
+        assert_eq!(data_dir_for(exe, &marker(r"E:\Tools\bd-explorer-rf")), Some(PathBuf::from(r"E:\Tools\bd-explorer-rf\data")));
+        assert_eq!(data_dir_for(exe, &marker(r"E:\Tools\rustyfiles")), None, "the upstream portable marker belongs to another copy");
         assert_eq!(data_dir_for(exe, &|_| false), None, "an installed copy has no .portable beside current");
         assert_eq!(data_dir_for(Path::new(r"E:\build\bd-explorer-rf.exe"), &|_| true), None, "a build is not in current");
     }

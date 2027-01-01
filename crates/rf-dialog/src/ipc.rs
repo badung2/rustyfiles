@@ -205,8 +205,8 @@ mod tests {
         let link = root.join("current");
         let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&real).output().is_ok_and(|o| o.status.success());
         if made {
-            assert!(super::same_file(&real.join("rustyfiles.exe"), &link.join("rustyfiles.exe")));
-            assert!(!super::same_file(&real.join("other.exe"), &link.join("rustyfiles.exe")));
+            assert!(super::same_file(&real.join("bd-explorer-rf.exe"), &link.join("bd-explorer-rf.exe")));
+            assert!(!super::same_file(&real.join("other.exe"), &link.join("bd-explorer-rf.exe")));
         }
         let _ = std::fs::remove_dir(&link);
         let _ = std::fs::remove_dir_all(&root);

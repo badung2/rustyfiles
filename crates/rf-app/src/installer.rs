@@ -739,40 +739,18 @@ fn fetch(um: &UpdateManager, info: UpdateInfo) {
     }
 }
 
-/// Starts the background checks: soon after start, then every 2 hours (when auto-download is
-/// on; the Check button works either way). Calls `changed` on the UI thread after each.
+/// Manual releases do not run background update checks. The explicit fake update
+/// environment is retained for developer UI tests, without any downloaded package.
 pub fn spawn_checks(cx: &mut gpui::App, changed: impl Fn(&mut gpui::App) + 'static) {
-    // test copies don't look for updates, unless they fake one (RUSTYFILES_FAKE_UPDATE)
-    let fake = std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some();
-    // the Store edition: the Store updates it, the checks below ask the Store (asked first, so that a test copy of the package says
-    // so too)
-    if rf_win::package::is_packaged() && !fake {
-        log::info!("store edition: package {}", rf_win::package::full_name().unwrap_or_default());
-        set(State::Store);
-    }
-    if std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_some() && !fake {
+    if std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_none() {
         return;
     }
     cx.spawn(async move |cx| {
-        let mut wait = Duration::from_secs(if fake { 2 } else { 30 });
-        loop {
-            cx.background_executor().timer(wait).await;
-            // a file manager stays open for days: a long gap meant releases waited a day to arrive
-            // (GitHub allows 60 unauthenticated calls an hour; this is one call every two hours)
-            wait = Duration::from_secs(2 * 3600);
-            let (auto, channel) = cx.update(|cx| {
-                let s = cx.global::<crate::settings::Settings>();
-                (s.auto_update, s.beta_updates)
-            });
-            set_update_channel(channel);
-            if !auto {
-                continue;
-            }
-            let run = cx.background_executor().spawn(async { check_quietly(true) });
-            redraw_while_busy(cx).await;
-            run.await;
-            cx.update(|cx| changed(cx));
-        }
+        cx.background_executor().timer(Duration::from_secs(2)).await;
+        let run = cx.background_executor().spawn(async { fake_check(true) });
+        redraw_while_busy(cx).await;
+        run.await;
+        cx.update(|cx| changed(cx));
     })
     .detach();
 }
@@ -1018,14 +996,32 @@ mod tests {
     /// interface has (issue 3684). No button may start the restart by itself again.
     #[test]
     fn every_restart_button_saves_the_open_tabs_first() {
+        let settings = include_str!("settings_view.rs");
+        assert!(!settings.contains("restart_to_update_saving(cx)"), "manual-update settings has no restart action");
+        assert!(settings.contains(r#"button("upd-web""#));
+        assert!(settings.contains("open_url(RELEASES_URL)"));
         for (name, src) in [
-            ("settings_view.rs", include_str!("settings_view.rs")),
+            ("settings_view.rs", settings),
             ("status_center.rs", include_str!("status_center.rs")),
             ("workspace.rs", include_str!("workspace.rs")),
         ] {
             assert!(!src.contains("spawn(crate::installer::restart_to_update)"), "{name} restarts without saving the session");
-            assert!(src.contains("restart_to_update_saving(cx)"), "{name}");
+            if name != "settings_view.rs" {
+                assert!(src.contains("restart_to_update_saving(cx)"), "{name}");
+            }
         }
+    }
+
+    #[test]
+    fn manual_release_edition_cannot_apply_an_old_download() {
+        assert!(super::manager().is_none());
+        let source = include_str!("installer.rs");
+        assert!(source.contains(".set_auto_apply_on_startup(false)"));
+        let start = source.find("pub fn spawn_checks(").unwrap();
+        let body = &source[start..start + source[start..].find("\n}").unwrap()];
+        assert!(body.contains("RUSTYFILES_FAKE_UPDATE"));
+        assert!(body.contains("fake_check(true)"));
+        assert!(!body.contains("check_quietly("));
     }
 
     use super::{DAY_MS, RATE_LIMIT_WAIT, State, progress_state, build_stamp, donate_answered, donate_due, is_beta, is_rate_limit, rate_limit_left, star_due, newer_than_waiting, asks_at_first_start, ticks_dialogs, window_counts_as_a_start, within};

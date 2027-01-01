@@ -305,7 +305,9 @@ mod tests {
     #[test]
     fn only_a_registration_naming_this_launcher_or_the_package_is_ours() {
         let me = Path::new(r"C:\Users\u\AppData\Local\bd-explorer-rf\store\bd-explorer-rf-open.exe");
-        assert!(ours(r#""C:\Users\u\AppData\Local\rustyfiles\store\rustyfiles-open.exe" "%1""#, me));
+        assert!(ours(r#""C:\Users\u\AppData\Local\bd-explorer-rf\store\bd-explorer-rf-open.exe" "%1""#, me));
+        assert!(!ours(r#""C:\Users\u\AppData\Local\rustyfiles\store\rustyfiles-open.exe" "%1""#, me));
+        assert!(!ours(r#""C:\Users\u\AppData\Local\Microsoft\WindowsApps\rustyfiles.exe" "%1""#, me));
         assert!(ours(r#""C:\Users\u\AppData\Local\Microsoft\WindowsApps\bd-explorer-rf.exe" "%1""#, me));
         assert!(ours(r"C:\Program Files\WindowsApps\Badung2.BDExplorerRF_1.3.0.0_x64__3p6vatfpyx9c6\bd-explorer-rf.exe", me));
         // the GitHub edition's own, Scoop's, another file manager's: not ours

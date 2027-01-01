@@ -895,6 +895,7 @@ pub(crate) fn row_of_id(id: &str) -> Option<(Sub, Option<String>)> {
     }
     let (_, title, _) = crate::settings_spec::LABELS.iter().find(|(f, ..)| *f == id)?;
     let sub = crate::settings_reset::sub_of_field(id)?;
+    if matches!(sub, Sub::About | Sub::GeneralStartup) { return None; }
     Some((sub, Some(crate::i18n::t(title).to_string())))
 }
 
@@ -973,8 +974,8 @@ fn show_place(place: Place, cx: &mut App) {
         u.filter = None;
         u.filter_page = None;
     }
+    let place = nav::visible_place(place);
     let place = match place.sub {
-        _ if place.cat == Cat::About => Place::sub(Sub::Updates),
         // (a page this system leaves out, asked for by `--settings=dock` or a notice: its category instead)
         Some(sub) if !nav::on_this_system(sub) && !waits_for_addons(sub, cx) => Place::cat(place.cat),
         None => Place::cat(place.cat),
@@ -9433,7 +9434,7 @@ fn privacy(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let wide = crate::look::config::get(cx).look_system_wide;
     // (the page, the title its row is marked by, if it has one there, the title shown, and the state or what it does)
     let rows: Vec<(Sub, Option<&'static str>, &'static str, String)> = vec![
-        (Sub::Updates, Some("Güncellemeleri kendiliğinden denetle ve indir"), t!("Güncellemeleri kendiliğinden denetle ve indir"), format!("{} · GitHub", on(s.auto_update))),
+        (Sub::Updates, None, t!("Güncellemeler"), format!("{} · GitHub", t!("Sürümler sayfası"))),
         (Sub::Addons, None, t!("Eklenti listesi"), t!("Bir eklenti kuruluyken 6 saatte bir, eklenti mağazası açılınca da okunur").to_string()),
         // (addons_page::load_stats: the stars and downloads of each add-on's repository, asked of api.github.com when kept ones are
         // older than 12 hours)
@@ -9509,20 +9510,6 @@ pub(crate) fn open_url(url: &'static str) {
     });
 }
 
-/// The update channel's list: on Updates, and mirrored on the Overview's tile (design 4.10), so both write it the same way.
-pub(crate) fn update_channel_control(p: &Palette, s: &Settings) -> AnyElement {
-    dropdown("update-channel", p, s.beta_updates, update_channels(), |s, v| s.beta_updates = v)
-}
-
-/// The update channels as the list names them.
-pub(crate) fn update_channels() -> Vec<(crate::settings::UpdateChannel, String)> {
-    vec![
-        (crate::settings::UpdateChannel::Stable, t!("Kararlı (Stable)").into()),
-        (crate::settings::UpdateChannel::Canary, "Canary".into()),
-        (crate::settings::UpdateChannel::Nightly, "Nightly".into()),
-    ]
-}
-
 /// Update status and the button that fits it (Settings → About).
 fn update_card(p: &Palette, _s: &Settings) -> AnyElement {
     card(p, L::RefreshCw, t!("Güncellemeler"),
@@ -9530,42 +9517,8 @@ fn update_card(p: &Palette, _s: &Settings) -> AnyElement {
         button("upd-web", p, t!("Güncellemeleri denetle"), |_, _| open_url(RELEASES_URL)))
 }
 
-/// A soft band of light: transparent at both edges, `alpha` in the middle.
-fn glow(c: Hsla, alpha: f32) -> Div {
-    let half = |from: f32, to: f32| {
-        div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(c.opacity(from), 0.), linear_color_stop(c.opacity(to), 1.)))
-    };
-    div().absolute().top_0().bottom_0().flex().child(half(0., alpha)).child(half(alpha, 0.))
-}
-
-/// "Check for updates": runs off the UI thread and redraws while it checks, and downloads what it finds only while "Download
-/// updates automatically" is on (off: the card offers a Download button, `installer::check`).
-/// The Store edition's page in the Microsoft Store (Store ID from Partner Center): updates are installed there.
+/// The original Store listing; retained only for the legacy status renderer.
 pub(crate) const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N240DPGLG00";
-
-pub(crate) fn check_updates_now(cx: &mut App) {
-    // (the beta switch as it is now: the check itself runs off this thread)
-    crate::installer::set_update_channel(cx.global::<Settings>().beta_updates);
-    let download = cx.global::<Settings>().auto_update;
-    cx.spawn(async move |cx| {
-        let run = cx.background_executor().spawn(async move { crate::installer::check(download) });
-        crate::installer::redraw_while_busy(cx).await;
-        run.await;
-        cx.update(|cx| cx.refresh_windows());
-    })
-    .detach();
-}
-
-/// The card's Download button: the update the check found is downloaded now, off the UI thread.
-fn download_update_now(cx: &mut App) {
-    cx.spawn(async move |cx| {
-        let run = cx.background_executor().spawn(async { crate::installer::download_available() });
-        crate::installer::redraw_while_busy(cx).await;
-        run.await;
-        cx.update(|cx| cx.refresh_windows());
-    })
-    .detach();
-}
 
 const REPO_URL: &str = "https://github.com/gelenmedya/rustyfiles";
 const SITE_URL: &str = "https://rustyfiles.com";
@@ -9737,20 +9690,6 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         }
     }));
     v
-}
-
-/// The skipped version (design 1.11): the update toast's "Skip" writes it, and nothing showed it or took it back. The row is
-/// always there, so the search finds it whatever the value; with nothing skipped it says so and has nothing to click.
-fn skipped_update_card(p: &Palette, s: &Settings) -> AnyElement {
-    let control = match &s.dismissed_update {
-        Some(_) => button("skipped-update-undo", p, t!("Geri al"), |_, cx| settings::update(cx, |s| s.dismissed_update = None)),
-        None => div().into_any_element(),
-    };
-    let desc = match &s.dismissed_update {
-        Some(v) => t!("{v} sürümünü atladınız: bu sürüm için güncelleme bildirimi gösterilmez.").replace("{v}", v),
-        None => t!("Atlanan bir sürüm yok.").to_string(),
-    };
-    card(p, L::SkipForward, t!("Atlanan sürüm"), Some(desc.as_str()), control)
 }
 
 /// Shows or hides a section of the Home page (`Settings::home_hidden`).
@@ -11276,7 +11215,7 @@ mod bug_report_tests {
         let setup = super::setup_line(true, 26300, "x86_64", 150, "shell mode", "Glass", "tr");
         assert_eq!(setup, "Windows 11, build 26300, x86_64, 150 %, shell mode, Glass, tr");
         let url = super::bug_report_url_with("1.3.4-beta.1 · e19b908 · 2026.12.23 05:10", &setup);
-        assert!(url.starts_with("https://github.com/gelenmedya/rustyfiles/issues/new?template=bug_report.yml&version=1.3.4-beta.1%20%C2%B7%20e19b908"), "{url}");
+        assert!(url.starts_with("https://github.com/badung2/rustyfiles/issues/new?template=bug_report.yml&version=1.3.4-beta.1%20%C2%B7%20e19b908"), "{url}");
         assert!(url.contains("&windows=Windows%2011%2C%20build%2026300%2C%20x86_64%2C%20150%20%25%2C%20shell%20mode"), "{url}");
         assert!(!url.contains(' ') && !url.contains('·'), "everything is encoded: {url}");
         assert_eq!(super::query_value("a-b_c.d~e"), "a-b_c.d~e");

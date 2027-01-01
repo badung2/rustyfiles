@@ -813,11 +813,11 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("date_format", Some(Language), Top),
     p("decimal_sizes", Some(Language), Top),
     p("binary_prefixes", Some(Language), Top),
-    // 1.11 Updates
-    p("auto_update", Some(Updates), Top),
-    p("beta_updates", Some(Updates), Top),
-    p("show_whats_new", Some(Updates), Top),
-    p("dismissed_update", Some(Updates), Top),
+    // Legacy updater preferences remain readable from old settings but have no visible row in the manual-update edition.
+    p("auto_update", None, Bookkeeping),
+    p("beta_updates", None, Bookkeeping),
+    p("show_whats_new", None, Bookkeeping),
+    p("dismissed_update", None, Bookkeeping),
     // 1.11 Performance
     p("renderer", Some(Performance), Top),
     p("thumb_cache_mb", Some(Performance), Top),
@@ -1531,8 +1531,6 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("state_api", "Betikler açık klasörleri okuyabilsin", Shown::Switch),
     ("text_editor_path", "Metin düzenleyici (F4)", Shown::Name),
     ("terminal_arguments", "Windows Terminal bağımsız değişkenleri", Shown::Name),
-    ("auto_update", "Güncellemeleri kendiliğinden denetle ve indir", Shown::Switch),
-    ("show_whats_new", "Güncellemeden sonra yenilikleri göster", Shown::Switch),
     ("layout_direction", "Yerleşim yönü", Shown::Name),
     ("reuse_new_tab", "Yeni sekme zaten açıksa ona geç", Shown::Switch),
     ("drive_menu_on_path_click", "Yol çubuğunda sürücüye tıklayınca sürücü listesini aç", Shown::Switch),
@@ -1658,6 +1656,7 @@ pub(crate) fn place_of(field: &str) -> Option<&'static Place> {
 /// `bd-explorer-rf.exe --settings=dock/dock#dock_autohide`. `None` for a field with no page.
 pub(crate) fn link_of(field: &str) -> Option<String> {
     let page = place_of(field)?.page?;
+    if matches!(page, Page::About | Page::Help) { return None; }
     Some(format!("bd-explorer-rf.exe --settings={}#{field}", page.address()))
 }
 
@@ -1847,6 +1846,15 @@ pub(crate) mod tests {
                 }) || knob_ties_title(src, &lit, field)
             });
             assert!(tied, "no row titled {title:?} writes {field}");
+        }
+    }
+
+    #[test]
+    fn legacy_updater_fields_have_no_visible_setting() {
+        for field in ["auto_update", "beta_updates", "show_whats_new", "dismissed_update"] {
+            assert_eq!(place_of(field).unwrap().role, Role::Bookkeeping);
+            assert!(crate::settings_reset::sub_of_field(field).is_none());
+            assert!(!LABELS.iter().any(|(name, ..)| *name == field));
         }
     }
 
@@ -2040,6 +2048,11 @@ impl Knob {
         let mut n = 0;
         for pl in PLACEMENT.iter().filter(|pl| matches!(pl.role, Role::Hero | Role::Top | Role::Child)) {
             let Some(page) = pl.page else { continue };
+            if matches!(page, Page::About | Page::Help) {
+                assert!(link_of(pl.field).is_none(), "hidden settings have no copyable link");
+                assert!(crate::settings_view::row_of_id(pl.field).is_none());
+                continue;
+            }
             let link = link_of(pl.field).unwrap();
             let arg = link.strip_prefix("bd-explorer-rf.exe --settings=").expect("the command line");
             for arg in [arg.to_string(), arg.replacen(page.address(), &page.address().to_uppercase(), 1)] {

@@ -387,7 +387,7 @@ fn bonus(k: Kind) -> i32 {
 /// Keyed by the setting's title (its Turkish source, as the pages draw it today); a test checks that every title still exists.
 /// The first 33 lines are the search words of origin/main, all kept.
 pub(crate) const WORDS: &[(&str, &str)] = &[
-    ("Güncelleme kanalı", "update channel stable canary nightly beta test builds prerelease güncelleme kanal beta test experimental updates test version new beta test sürümü"),
+    ("Güncellemeler", "manual check release releases download installer github update updates stable canary nightly beta test builds prerelease güncelleme sürüm beta test experimental test version take beta versions too never check stop update notifications güncelleme denetleme"),
     ("Pencere arka planı", "glass transparent see-through blur acrylic mica solid screenshot screen sharing cam şeffaf saydam bulanık ekran görüntüsü paylaşım hyperglass liquid glass transparency opacity not transparent opaque obs record recording screen share discord call stream capture black invisible snip kayıt yayın görünmüyor siyah стекло прозрачный размытие акрил слюда непрозрачный скриншот демонстрация экрана"),
     ("Menü arka planı", "glass transparent blur right-click context menu cam şeffaf saydam sağ tık acrylic mica transparency стекло прозрачный размытие контекстное меню правая кнопка"),
     ("Düz Dock (camsız)", "glass transparent see-through blur opaque taskbar screenshot screen sharing cam şeffaf saydam bulanık görev çubuğu ekran görüntüsü hyperglass transparency opacity not transparent obs record recording stream capture invisible black стекло прозрачный размытие непрозрачный панель задач скриншот демонстрация экрана убрать прозрачность"),
@@ -427,7 +427,6 @@ pub(crate) const WORDS: &[(&str, &str)] = &[
     ("İşaretçi üzerindeyken küçük kalsın", "grow growing bigger zoom hover keep it small büyüme küçük kalsın"),
     ("Daralsın da", "grow growing bigger zoom shrink keep it small büyüme küçük kalsın"),
     ("Orta ada yan adalar kadar alçak olsun", "grow growing bigger zoom low keep it small büyüme küçük kalsın"),
-    ("Güncellemeleri kendiliğinden denetle ve indir", "never check stop update notifications updates güncelleme denetleme"),
     ("HyperIsland: ses, medya ve aygıtlar için açılan ada (deneysel)", "media pop up popup dynamic island notch music island now playing pill island volume popup osd medya ada ses penceresi"),
     ("rustyfiles nasıl çalışsın", "default file manager default explorer replace explorer instead of explorer hijack win+e win+r open folders use explorer again disable file explorer give explorer back explorer.exe varsayılan dosya yöneticisi dosya gezgini explorer yerine gezgini geri getir"),
     ("Dock için ekranda yer ayır", "windows under the dock reserve room space maximized one bar"),
@@ -493,7 +492,6 @@ pub(crate) const WORDS: &[(&str, &str)] = &[
 /// The names a setting had before (design 3.6), as people and our own answers still write them: they find it, and the result
 /// says "Renamed from …" (for two versions after a rename, 4.14). A name the setting still has is no news and is not said.
 const OLD_NAMES: &[(&str, &[&str])] = &[
-    ("Güncelleme kanalı", &["Take beta versions too"]),
     ("Programların tepsi simgeleri Dock'ta", &["Let rustyfiles collect tray icons too"]),
     ("Alt+Tab rustyfiles'ın pencere değiştiricisini açsın", &["Alt+Tab opens rustyfiles' window switcher (experimental)"]),
     ("Explorer pencereleri rustyfiles'a taşınsın", &["Catch Explorer windows", "Explorer windows other programs open", "Folder windows opened in File Explorer", "Explorer'da açılan klasör pencereleri"]),
@@ -565,7 +563,6 @@ const OLD_NAMES: &[(&str, &[&str])] = &[
     ("Gösterilen dosya ve klasör sayısı", &["File and folder result limit", "Dosya ve klasör sonuç sınırı"]),
     ("rustyfiles'ın ad dizini (hızlı)", &["Fast search index", "Hızlı arama dizini"]),
     ("Windows Arama dizini (dosya içerikleri, kind:, size:)", &["Use the Windows Search index", "Aramada Windows dizinini kullan"]),
-    ("Güncellemeleri kendiliğinden denetle ve indir", &["Download updates automatically", "Güncellemeleri kendiliğinden indir"]),
     ("Kod düzenleyici (“Düzenleyicide aç”)", &["Editor", "Düzenleyici"]),
     ("Tepsi simgesini gizle", &["Hide system tray icon"]),
     ("Dock'ta süs olmasın", &["No decorations on the Dock"]),
@@ -595,7 +592,7 @@ const PHRASES: &[(&str, &[&str], &str)] = &[
     ("Alt+Tab rustyfiles'ın pencere değiştiricisini açsın", &["disable alt tab", "alt tab small", "turn off rustyfiles alt tab"], "Kapalıyken Windows'un kendi Alt+Tab'ı gelir; Dock çalışmaya devam eder."),
     ("HyperIsland: ses, medya ve aygıtlar için açılan ada (deneysel)", &["media pop up", "volume pop up", "media popup"], ""),
     ("Tüm tepsi simgeleri adada (^ paneli olmadan)", &["tray icons hidden", "icons in ^", "not hidden in the ^"], ""),
-    ("Güncelleme kanalı", &["stayed on the beta", "switching to stable"], "Kararlı'ya dönünce, bir sonraki kararlı sürüm çıkana kadar şimdiki kanalın güncellemeleri gelmeye devam eder."),
+    ("Güncellemeler", &["stayed on the beta", "switching to stable", "take beta versions too", "download updates automatically", "manual updates", "download installer"], "Sürümler sayfası"),
     ("Klasör ağacı", &["drives section missing"], "Klasör ağacı açıkken sürücüler ağacın içindedir."),
     ("Düzenini değiştirdiğiniz klasörler kendi düzenini korur", &["columns come back", "folders first does nothing", "layout resets"], "Düzenini değiştirdiğiniz klasörler kendi düzenini korur."),
     ("Hızlıyken gerçek imleci gizle", &["pointer disappears"], ""),
@@ -625,7 +622,7 @@ const POPULAR: &[&str] = &[
     "Düz Dock (camsız)",
     "Simge büyütme",
     "Pencere büyütülünce Dock küçülsün",
-    "Güncelleme kanalı",
+    "Güncellemeler",
     "Dock'u otomatik gizle",
     "Windows görev çubuğu hiç kayarak çıkmasın",
     "Dock için ekranda yer ayır",
@@ -990,7 +987,7 @@ mod tests {
         ("Klasörler, Win+E ve Dosya Gezgini rustyfiles'ta açılsın", Sub::WindowsExplorer),
         ("Windows kabuğu olarak rustyfiles (deneysel)", Sub::WindowsExplorer),
         ("Boşluk şunu açsın", Sub::LookWindow),
-        ("Güncelleme kanalı", Sub::Updates),
+        ("Güncellemeler", Sub::Updates),
         ("Düzenini değiştirdiğiniz klasörler kendi düzenini korur", Sub::FilesLayout),
     ];
 
@@ -1077,7 +1074,7 @@ mod tests {
             ("thumbnials", "Küçük resimleri göster"),
             ("taskbar slides up", "Windows görev çubuğu hiç kayarak çıkmasın"),
             ("media pop up", "HyperIsland: ses, medya ve aygıtlar için açılan ada (deneysel)"),
-            ("beta", "Güncelleme kanalı"),
+            ("beta", "Güncellemeler"),
             ("obs", "Pencere arka planı"),
             ("screenshot black", "Pencere arka planı"),
             ("wallpaper engine", "Hareketli duvar kâğıtlarıyla çalış (Wallpaper Engine, Lively)"),
@@ -1085,7 +1082,7 @@ mod tests {
             ("center start", "Görev çubuğu düzeni"),
             ("default file manager", "Klasörler, Win+E ve Dosya Gezgini rustyfiles'ta açılsın"),
             ("give explorer back", "rustyfiles nasıl çalışsın"),
-            ("take beta versions too", "Güncelleme kanalı"),
+            ("take beta versions too", "Güncellemeler"),
             ("autohdie", "Dock'u otomatik gizle"),
             ("zero growth", "Pencere büyütülünce Dock küçülsün"),
             ("christmas", "Yılbaşı süsleri"),
@@ -1122,8 +1119,10 @@ mod tests {
         });
         in_lang(Lang::En, |docs| {
             // (an old name says so)
-            let hits = search(docs, "take beta versions too");
-            assert_eq!(hits[0].why, Why::OldName("Take beta versions too"));
+            let hits = search(docs, "always show every command in the right-click menu");
+            assert_eq!(hits[0].why, Why::OldName("Always show every command in the right-click menu"));
+            // A removed updater control leads to the manual Releases page, not a renamed toggle.
+            assert_eq!(first(docs, "take beta versions too").as_deref(), Some(t("Güncellemeler")));
             // (the words people use say which one matched)
             assert_eq!(search(docs, "obs")[0].why, Why::Word("obs".into()));
             // (as it was typed, capitals kept)
@@ -1152,7 +1151,7 @@ mod tests {
             ("how can i disable animations entirely? so it doesnt go magnify the icons", "Simge büyütme"),
             ("One bar setting does not work", "Dock için ekranda yer ayır"),
             ("Wallpaper engine not working", "Hareketli duvar kâğıtlarıyla çalış (Wallpaper Engine, Lively)"),
-            ("I tried switching to Stable, but the app stayed on the beta after restart", "Güncelleme kanalı"),
+            ("I tried switching to Stable, but the app stayed on the beta after restart", "Güncellemeler"),
             ("HOW SHOULD MAKE RUSTFILES THE DEFAULT MANAGER AND DISABLE THE FILE EXPLORER", "Klasörler, Win+E ve Dosya Gezgini rustyfiles'ta açılsın"),
             ("is there a way to replace normal file explorer for this? like when using win + r", "Klasörler, Win+E ve Dosya Gezgini rustyfiles'ta açılsın"),
             ("how do i stop it from opening.", "Windows başladığında rustyfiles'ı aç"),

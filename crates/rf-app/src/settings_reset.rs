@@ -49,6 +49,8 @@ use crate::settings_nav::Sub;
 /// - `sidebar_devices_split`: the devices hidden with the drives were given their own switch, once.
 /// - `parts_unnamed_in_old_file`: serde-skipped, the migration's working set; never in the file to begin with.
 pub(crate) const KEEP_ALWAYS: &[&str] = &[
+    // Obsolete updater preferences: retained when reading older settings, never exposed as editable rows.
+    "auto_update", "beta_updates", "show_whats_new", "dismissed_update",
     "disk_list_width",
 
     "strip_answered_ms", "discord_shown_ms", "discord_answered_ms", "discord_next_ms",

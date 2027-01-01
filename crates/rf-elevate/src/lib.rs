@@ -577,7 +577,7 @@ mod tests {
         let x = task_xml(SID, r"C:\Program Files\bd-explorer-rf-helper\bd-explorer-rf-elevated.exe");
         assert!(x.contains(&format!("<UserId>{SID}</UserId>")));
         assert!(x.contains("<RunLevel>HighestAvailable</RunLevel>"));
-        assert!(x.contains(r"<Command>C:\Program Files\rustyfiles-helper\rustyfiles-elevated.exe</Command>"));
+        assert!(x.contains(r"<Command>C:\Program Files\bd-explorer-rf-helper\bd-explorer-rf-elevated.exe</Command>"));
         assert!(x.contains("<Arguments>serve</Arguments>"));
         assert!(!x.contains("<Triggers>"), "only started by the app");
         // a path can't break out of the XML

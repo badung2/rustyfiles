@@ -36,8 +36,6 @@ pub fn related(sub: Sub) -> &'static [(Sub, &'static str)] {
         Sub::Scrolling => &[(Sub::FilesBehaviour, "Öğeleri tek tıklamayla aç"), (Sub::FilesBehaviour, "Üzerine gelince seç")],
         // (design 1.9.2: the keys whose home is another page, shown with the ones that work everywhere; links, not second switches,
         // so one setting stays one row; the Windows key and Alt+Tab joined when the Dock's parts got their switches, M28)
-        // (design 1.12: the update rows went to System › Updates, M21; people looked for them on About)
-        Sub::About => &[(Sub::Updates, "Güncelleme kanalı")],
         // (design 1.13: the Dock has a performance mode of its own, on the Glass page)
         Sub::Performance => &[(Sub::AppearanceGlass, "Dock performans kipi")],
         // (HyperTask's key is on its add-on's page, M23: the link shows only while HyperTask is installed, `related_rows`)
@@ -157,6 +155,8 @@ mod tests {
 
     #[test]
     fn every_related_setting_exists_where_it_points() {
+        assert!(related(Sub::About).is_empty());
+        assert!(related(Sub::GeneralStartup).is_empty());
         for info in &SUBS {
             for &(to, title) in related(info.sub) {
                 assert_ne!(to, info.sub, "{:?} links to itself", info.sub);

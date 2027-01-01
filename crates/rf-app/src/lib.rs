@@ -916,8 +916,7 @@ fn open_main_window_handle(
     };
     match rf_ui::root::open(options, cx, move |window, cx| cx.new(|cx| Workspace::new(start, ipc, window, cx))) {
         Ok((handle, ws)) => {
-            // (the first main window after an update opens the "What's new" tab; a window of a picker or a side process never comes here)
-            whats_new::offer(cx);
+            // This fork uses manual release updates; do not offer upstream release notes automatically.
             app_icon::on_window_opened(cx);
             Some((handle, ws))
         }

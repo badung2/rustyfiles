@@ -541,9 +541,18 @@ mod tests {
         // the open verb lost while the explore verb is ours: written again whole (issue 97)
         let _ = base.remove_tree(r"Folder\shell\open\command");
         assert!(!is_enabled(&root));
-        assert!(heal(&std::env::current_exe().unwrap().display().to_string(), &root));
+        // The unit-test executable is rf_win-<hash>.exe, not the app; heal needs an existing branded entry point.
+        let fixture_dir = std::env::temp_dir().join(format!("bd-explorer-rf-heal-{}", std::process::id()));
+        std::fs::create_dir_all(&fixture_dir).unwrap();
+        let fixture = fixture_dir.join("bd-explorer-rf.exe");
+        std::fs::write(&fixture, b"fixture").unwrap();
+        let current = fixture.to_string_lossy();
+        assert!(heal(current.as_ref(), &root));
         assert!(is_enabled(&root));
+        assert!(app_registered(current.as_ref(), &root));
         disable(&root).unwrap();
+        assert!(!app_registered(current.as_ref(), &root));
+        let _ = std::fs::remove_dir_all(&fixture_dir);
         assert!(!is_enabled(&root));
         assert_eq!(verb_command(&root, &format!(r"{RECYCLE_BIN_CLSID}\shell\open")), None);
         assert_eq!(verb_command(&root, &format!(r"{THIS_PC_CLSID}\shell\open")), None);
