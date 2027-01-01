@@ -5776,7 +5776,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     ),
                 ),
                 // the folder tree (crate::sidebar_tree)
-                sub(&pp, t!("Klasör ağacı"), Some(t!("Kenar çubuğunun altına, sürücüleri ve kullanıcı klasörünü açılıp kapanan bir ağaç olarak gösteren Klasörler bölümü ekler")), switch("sb-tree", &pp, tree_on, move |_, cx| {
+                sub(&pp, t!("Klasör ağacı"), None, switch("sb-tree", &pp, tree_on, move |_, cx| {
                     settings::update(cx, |s| s.sidebar_tree = !tree_on)
                 })),
                 sub(&pp, t!("Açık klasörü izle"), Some(t!("Gezindikçe ağaç, açık klasöre giden dalı açar, klasörü seçili gösterir ve görünür yere kaydırır")), switch("sb-tree-follow", &pp, tree_follow, move |_, cx| {

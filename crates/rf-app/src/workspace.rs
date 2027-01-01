@@ -1620,16 +1620,18 @@ pub(crate) fn reread_touched(touched: &rf_core::touched::Touched, cx: &mut App) 
     let dirs = touched.remote_dirs();
     for (_, ws) in list {
         let Some(ws) = ws.upgrade() else { continue };
-        let (views, tree) = {
+        let (views, trees) = {
             let w = ws.read(cx);
             let views: Vec<Entity<FolderView>> = w.tabs.iter().flat_map(|t| std::iter::once(t.left.clone()).chain(t.right.clone())).collect();
-            (views, w.side_tree.view())
+            (views, w.side_tree.views())
         };
         for v in views {
             v.update(cx, |v, cx| v.reread_touched(touched, cx));
         }
-        if let Some(tree) = tree.filter(|_| !dirs.is_empty()) {
-            tree.update(cx, |t, cx| t.reread(&dirs, cx));
+        if !dirs.is_empty() {
+            for tree in trees {
+                tree.update(cx, |t, cx| t.reread(&dirs, cx));
+            }
         }
     }
 }
@@ -4296,7 +4298,7 @@ impl Workspace {
             self.cycle_ring(forward, window, cx);
             return;
         }
-        let tree = self.tree_focus(cx);
+        let tree = self.tree_focus(window, cx);
         let picker = self.picker();
         let in_name = picker.as_ref().is_some_and(|s| s.name.read(cx).focus_handle(cx).is_focused(window));
         if forward && in_name && picker.as_ref().is_some_and(|s| crate::picker::suggest_tab(s, window, cx)) {
@@ -4332,7 +4334,7 @@ impl Workspace {
                 match (to, tree) {
                     (Pane::Tree, Some(f)) => {
                         window.focus(&f, cx);
-                        self.tree_keyboard_entered(cx);
+                        self.tree_keyboard_entered(window, cx);
                     }
                     _ => {
                         self.focus_active(window, cx);
@@ -4359,7 +4361,7 @@ impl Workspace {
     /// split tab ([`next_ring`]). The part it comes to shows where it is: the tab bar the ring on the active tab, the tree and the
     /// lists their row in view.
     fn cycle_ring(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let tree = self.tree_focus(cx);
+        let tree = self.tree_focus(window, cx);
         let dual = self.tabs[self.active].right.is_some();
         // (the sidebar's places are the stop when it shows no folder tree)
         let places = self.sidebar_open && tree.is_none();
@@ -4391,7 +4393,7 @@ impl Workspace {
             Ring::Tree => {
                 if let Some(f) = tree {
                     window.focus(&f, cx);
-                    self.tree_keyboard_entered(cx);
+                    self.tree_keyboard_entered(window, cx);
                 }
             }
             to => {
@@ -6054,7 +6056,7 @@ impl Workspace {
                 v.update(cx, |v, cx| v.navigate(Location::Path(parent), cx));
             }
         }
-        if let Some(tree) = self.side_tree.view() {
+        for tree in self.side_tree.views() {
             tree.update(cx, |t, cx| t.release_paths(paths, cx));
         }
     }
@@ -6088,7 +6090,7 @@ impl Workspace {
         }
         self.close_quick_look(cx);
         // the sidebar's folder tree lets go of the drive's open folders too: their watchers kept it "in use" (issue 1212)
-        if let Some(tree) = self.side_tree.view() {
+        for tree in self.side_tree.views() {
             tree.update(cx, |t, cx| t.release_drive(letter, cx));
         }
         self.preview.update(cx, |pv, cx| pv.release_drive(letter, cx));
@@ -9061,9 +9063,12 @@ impl Workspace {
             ));
         }
         // the folder tree's open folders, all closed at once (issue 790)
-        if let Some(tree) = self.side_tree.view().filter(|t| t.read(cx).any_open()) {
+        let trees = self.side_tree.views();
+        if trees.iter().any(|t| t.read(cx).any_open()) {
             items.push(Item::action(t!("Tüm klasörleri daralt"), MenuIcon::Lucide(L::ChevronsDownUp), move |_, cx| {
-                tree.update(cx, |t, cx| t.collapse_all(cx));
+                for tree in &trees {
+                    tree.update(cx, |t, cx| t.collapse_all(cx));
+                }
             }));
         }
         items.extend([
@@ -11865,46 +11870,26 @@ impl Workspace {
                 );
             }
         }
-        // (in the sidebar that comes out of the rail they scroll with the list, as on the rail: no icon moves, issue 5330)
-        let pins_apart = self.shows_tree(rail) && !explorer_look && !rail_peek;
-        // (not on the rail: there every section after the pins starts with a line of its own, its heading, and this one made two
-        // lines between the pins and the drives; Discord thread 1583420830069690378, the Open / Save dialog's sidebar)
-        if explorer_look && !pins_apart && !rail_layout {
+        // Keep the existing pins and Drives in the same scrolling sidebar; no separate pinned pane is introduced.
+        if explorer_look && !rail_layout {
             head = head.child(div().mx_2().mt(px(if extra_compact { 4. } else { 8. })).mb(below_divider).h(px(1.)).flex_shrink_0().bg(section_divider));
         }
-        let pins_top = if pins_apart {
-            Some(
-                head.px_2()
-                    .pt_1()
-                    .pb_1()
-                    .flex_shrink_0()
-                    .max_h(relative(0.45))
-                    .overflow_y_scroll()
-                    .border_b_1()
-                    .border_color(if explorer_look { section_divider } else { p.divider }),
-            )
-        } else {
-            col = col.child(head);
-            None
-        };
-        // the folder tree stands right under the pinned folders, above the drives and the tags (the
-        // tree is what one works in, the drives and tags are looked at less often)
+        col = col.child(head);
         // the user's folder groups, under the pins (`sidebar_groups_on`, off by default)
         let (with_groups, group_shown) = self.append_sidebar_groups(col, &cur, rail, rail_peek, p, cx);
         col = with_groups;
         shown_elsewhere |= group_shown;
         let hidden = cx.global::<crate::settings::Settings>().sidebar_hidden.clone();
         let shown = |k: &str| !hidden.iter().any(|h| h == k);
-        // (with the folder tree on, the drives are the tree's roots: the user found the second list of them needless)
-        // (not in the sidebar that comes out of the rail: a click meant for the drive under the pointer would land on another row,
-        // issue 5330, so there the drives stay in their places and the tree comes after everything else)
-        let drives_section = shown("drives") && (!self.shows_tree(rail) || rail_peek);
+        // The existing Drives group gets hierarchical rows; the narrow rail and its peek stay flat.
+        let drives_section = shown("drives");
+        let drive_tree = self.shows_tree(rail);
         let drives = if drives_section { drives } else { Vec::new() };
         let drives_folded = folded("drives");
         // force-stopped USB drives (#3065): greyed rows with a Reconnect button, under the active drives
         let stopped: Vec<crate::stopped_drives::StoppedDrive> =
             if drives_section && !rail && !drives_folded { crate::stopped_drives::list(cx) } else { Vec::new() };
-        shown_elsewhere |= !drives_folded && drives.iter().any(|d| cur == Location::Path(d.root.clone()));
+        shown_elsewhere |= !drive_tree && !drives_folded && drives.iter().any(|d| cur == Location::Path(d.root.clone()));
         // The user's folders in a section of their own, apart from the pins (`sidebar_user_folders`, off by default), as Explorer had
         // them under "This PC" before Windows 11: under the pins, above the tree and the drives. Each is where Windows has it now, and
         // they are in the alphabetical order of their names in the interface's language, as "This PC" listed them. In the Windows look
@@ -11939,9 +11924,6 @@ impl Workspace {
                 col = col.child(row);
             }
         }
-        if !rail_peek {
-            col = self.append_tree(col, &cur, shown_elsewhere, rail, p, cx);
-        }
         // the user's own places of the Drives section, after the drives (issue 408)
         let drive_places: Vec<PathBuf> = if shown("drives") { cx.global::<crate::settings::Settings>().drive_places.clone() } else { Vec::new() };
         // network drives under Network instead (discussion 1174): their rows are made with the others and put there below
@@ -11954,9 +11936,14 @@ impl Workspace {
         let net_folded = folded("network");
         let drives: Vec<_> = drives.into_iter().filter(|d| if is_net(d) { !net_folded } else { !drives_folded }).collect();
         let drive_places = if drives_folded { Vec::new() } else { drive_places };
+        shown_elsewhere |= drive_places.iter().any(|p| cur == Location::Path(p.clone()));
         let mut net_drive_rows: Vec<AnyElement> = Vec::new();
         let space = DriveSpace::of(cx.global::<crate::settings::Settings>());
+        if drive_tree && !drives_folded && drives.iter().any(|d| !is_net(d)) {
+            col = self.append_drive_tree(col, sidebar_tree::DriveTreeSection::Drives, &cur, shown_elsewhere, p, cx);
+        }
         for (i, d) in drives.into_iter().enumerate() {
+            if drive_tree { continue; }
             let loc = Location::Path(d.root.clone());
             let active = cur == loc;
             let bar = space.lines(&d, p);
@@ -12194,6 +12181,9 @@ impl Workspace {
                 col = col.child(self.sidebar_item(("sb-net", i).into(), L::Network, p.text_secondary, name, loc, active, false, None, p, cx, &["folder-network", "folder-remote", "network-server"]));
             }
             col = col.children(net_drive_rows);
+            if drive_tree && net_apart {
+                col = self.append_drive_tree(col, sidebar_tree::DriveTreeSection::Network, &cur, shown_elsewhere, p, cx);
+            }
         }
         // Space before the remaining scrolling rows only; there is no empty Tags section.
         if bin_layout.hd_in_list || bin_layout.recycle_in_list {
@@ -12262,9 +12252,6 @@ impl Workspace {
                 &[],
             ).into_any_element());
         }
-        if rail_peek {
-            col = self.append_tree(col, &cur, shown_elsewhere, rail, p, cx);
-        }
         let settings = self.sidebar_item(
             "sb-settings".into(),
             L::Settings,
@@ -12289,10 +12276,9 @@ impl Workspace {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .children(pins_top)
                     .child(col)
                     // the folder tree's sideways bar, while a deep row has the tree moved or able to move (issue 359)
-                    .children((!rail).then(|| self.tree_sideways_bar(bar_room, colors.thumb, colors.active, cx)).flatten())
+                    .children((!rail && !rail_peek).then(|| self.tree_sideways_bar(bar_room, colors.thumb, colors.active, cx)).flatten())
                     // the thin scrollbar, in every look, only while there is something to scroll (issue 229: it stood there with nothing
                     // to scroll, a thumb drawn on an empty track; issue 419: outside the Windows look the sidebar had none at all). Its track
                     // is the scrolling list's own height, not this column's: with the folder tree on, the pins stand still above the list and
@@ -12438,7 +12424,7 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, window, cx| {
                 // the folder tree folded while the keyboard is in it: the keyboard goes to the file list, a tree off the screen would
                 // keep it with nothing to show for it
-                if key == "folders" && this.tree_focus(cx).is_some_and(|f| f.is_focused(window)) {
+                if matches!(key, "drives" | "network") && this.tree_focus(window, cx).is_some_and(|f| f.is_focused(window)) {
                     this.focus_active(window, cx);
                 }
                 crate::settings::update(cx, |s| s.toggle_sidebar_section(key))

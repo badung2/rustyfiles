@@ -1,19 +1,21 @@
 # The folder tree in the navigation pane
 
-Explorer's navigation pane is a tree that opens and closes; rustyfiles' sidebar is a flat list (pins, drives, tags). This adds the
-tree as one more section of the sidebar, **off by default**. Nothing changes for a user who does not turn it on.
+BD Explorer's Drives section itself is an expandable tree, enabled by default. A drive's immediate folders appear below
+that drive; there is no additional Folders group and no duplicate drives or profile root. The switch restores the old flat rows.
 
 Code: the model is `crates/rf-core/src/navtree.rs` (pure, tested without a window); the view and the window's hooks are
 `crates/rf-app/src/sidebar_tree.rs` (a child module of `workspace`, so that `workspace.rs` only gets small hooks).
 
 ## What it does
 
-* Settings: `sidebar_tree` (default off) and `sidebar_tree_follow` (default on). Both are switches in Settings, under "Kenar çubuğu
-  bölümleri" ("Klasör ağacı", "Açık klasörü izle"). The tree can also be switched from the window's tab-actions menu (the one that
-  has "Kenar çubuğu"). While the tree is on, a right click on the sidebar's own ground (the section headers, gaps and rows
-  that have no menu of their own; rows that have one keep it) offers the two switches. With the tree off the sidebar has no
-  such handler: a right click on those places does what it did before (nothing).
-* With the setting on, a "Klasörler" section sits right under the pinned folders, above the drives and the tags (moved there at the user's request). After a navigation the sidebar is scrolled to the open folder only when the pointer is not over the sidebar: a click on a pinned folder must not scroll the row away from under the pointer. Its roots are the user's profile folder first, then the drives (the same list the sidebar's "Sürücüler" section uses, so a USB stick appears and goes with it).
+* Settings: `sidebar_tree` (default on, migrated once from the former separate-tree option) and `sidebar_tree_follow` (default on).
+  The switches are in Settings under the sidebar sections. Switching the tree off keeps the ordinary drive rows. The window's
+  tab-actions menu also exposes the tree switch.
+* Drive roots remain under Drives in their original order, or under Network if the user separately groups mapped drives there.
+  Hidden drives remain hidden; custom drive places, stopped USB drives, pins, groups and devices keep their own rows.
+  A drive click navigates and opens its direct children; its arrow separately opens or closes the branch. A folder's arrow opens
+  only that folder. The list is read off the UI thread and virtualised. No directory links/junctions are followed by the tree,
+  although clicking one still navigates to it.
 * Every folder row has a chevron (12 px, the size the rest of the app uses), a 16 px icon like the sidebar's rows, and the name
   (the localized name when Explorer has one: "İndirilenler"). Indent is 16 px a level, up to 6 levels; deeper rows stand at that
   indent (the name would have no room in a narrow sidebar) and show the whole name as a tooltip. The selected row is drawn as the sidebar
@@ -51,7 +53,7 @@ Code: the model is `crates/rf-core/src/navtree.rs` (pure, tested without a windo
 ## "Açık klasörü izle" (follow the open folder)
 
 After every navigation (the model is told the open folder once per change, not once per frame) the tree marks the open folder
-selected, opens the branch down to it, and scrolls the row into view. The rule, which is `NavTree::follow`:
+selected, opens the branch down to it, and scrolls the row into view. The rule, which is `NavTree::follow` plus automatic drive-root expansion:
 
 1. Only closed nodes **on the way** to the open folder are opened, one listing at a time (each answer continues the walk); nothing
    is ever closed by it. Sibling branches stay as they were.
@@ -60,8 +62,7 @@ selected, opens the branch down to it, and scrolls the row into view. The rule, 
    or after the user opens that node by hand, the next navigation opens it again. So a user who tidies a branch away while
    browsing inside it is not fought, and a user who comes back to it later finds it open.
 3. A folder that is not in the listing (hidden by the settings, or not a folder) ends the walk at its parent, the same way.
-4. A navigation made by a click in the tree selects that very row and walks nowhere (the profile folder is a root **and** lies under
-   its drive; without this a click on the drive's copy would jump to the other copy).
+4. A navigation made by a click in the tree selects that very row. Clicking a drive also opens it once; sibling drives remain unchanged.
 5. The scroll happens once, after the walk is over, and only if the row is not comfortably in view already.
 6. With the follow setting off nothing is opened, listed or scrolled; the open folder is marked only when its row is already
    there.
@@ -81,7 +82,7 @@ when it is opened, with the open folders below it, because nothing watched them 
 
 Limits, stated honestly:
 
-* At most 32 folders are watched at once (the open folder's branch first, then the most recently opened). A tree with more open
+* At most 32 folders per tree are watched at once (the open folder's branch first, then the most recently opened). A tree with more open
   nodes than that has unwatched ones until they are closed and opened again.
 * A rename loses what was open below the renamed folder (the new name starts closed). The model has the names only, not the
   rename pairs.
@@ -96,7 +97,7 @@ of each window is its own.
 
 ## What it costs
 
-* **Off (the default):** one boolean read per frame in the window (`ensure_side_tree`) and one extra item in the tab-actions
+* **Off:** one boolean read per frame in the window (`ensure_side_tree`) and one extra item in the tab-actions
   menu. No entity, no thread, no watcher, no listing, no handler on the sidebar. The file list is not touched at all.
 * **On:** nothing is listed until a node is opened. Each open node costs one listing (the file list's lister, off the UI thread)
   and one watcher (a notify watcher and a small thread each, so a typical tree of 3 to 8 open nodes is 6 to 16 idle threads; the

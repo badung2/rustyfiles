@@ -36,6 +36,7 @@ use crate::settings_nav::Sub;
 /// - `flight_offered`: the one-time turn of the minimize flight on was looked at.
 /// - `date_format_default_migrated`: the one-time move to the Windows date format was made.
 /// - `search_as_you_type_offered`: the one-time move to automatic recursive search was made.
+/// - `sidebar_tree_offered`: the one-time move to the integrated drive tree was made.
 /// - `live_wallpaper_offered`, `live_wallpaper_notice_due`: the same for the live-wallpaper turn-on.
 /// - `donate_never`, `donate_next_ms`, `donate_seen`: the coffee strip's own schedule and "never again".
 /// - `strip_answered_ms`: the day kept for the star or coffee strip.
@@ -64,7 +65,7 @@ pub(crate) const KEEP_ALWAYS: &[&str] = &[
     "live_wallpaper_offered", "parts_unnamed_in_old_file", "quick_setup_clicked", 
     "seasonal_notice", "seasonal_strip_seen", "star_asked", "starts", "tip_answered_ms", 
     "tips_done", "tips_waiting", "whats_new_seen", 
-    "seasonal_reset_done", "sidebar_devices_split", "date_format_default_migrated", "search_as_you_type_offered",
+    "seasonal_reset_done", "sidebar_devices_split", "date_format_default_migrated", "search_as_you_type_offered", "sidebar_tree_offered",
 ];
 
 /// Fields no reset touches: this machine's own history, the same ones an export leaves out
@@ -248,9 +249,10 @@ mod tests {
     }
 
     #[test]
-    fn the_date_and_search_migrations_stay_done_after_resets() {
+    fn the_date_search_and_drive_tree_migrations_stay_done_after_resets() {
         let mut s = Settings::parse_migrated("").unwrap();
         s.search_as_you_type = false;
+        s.sidebar_tree = false;
         s.date_format = crate::settings::DatePref::Application;
         reset_fields(&mut s, Sub::GeneralStartup);
         let reopened = Settings::parse_migrated(&toml::to_string(&s).unwrap()).unwrap();
@@ -258,15 +260,22 @@ mod tests {
         assert_eq!(reopened.date_format, crate::settings::DatePref::Application);
         assert!(reopened.date_format_default_migrated);
         assert!(reopened.search_as_you_type_offered);
+        assert!(!reopened.sidebar_tree);
+        assert!(reopened.sidebar_tree_offered);
 
         reset_fields(&mut s, Sub::FileSearch);
         assert!(s.search_as_you_type);
         assert!(s.search_as_you_type_offered);
+        reset_fields(&mut s, Sub::AppearanceSidebar);
+        assert!(s.sidebar_tree);
+        assert!(s.sidebar_tree_offered);
         reset_all_fields(&mut s);
         assert_eq!(s.date_format, crate::settings::DatePref::System);
         assert!(s.search_as_you_type);
         assert!(s.date_format_default_migrated);
         assert!(s.search_as_you_type_offered);
+        assert!(s.sidebar_tree);
+        assert!(s.sidebar_tree_offered);
     }
 
     /// Every field is accounted for once: reset by exactly one page (its home's), or kept always, or kept private. A new field

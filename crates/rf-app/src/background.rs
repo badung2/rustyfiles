@@ -240,11 +240,42 @@ pub fn op_finished(ops: &Entity<Ops>, id: u64, cx: &mut App) {
     if !toast {
         return;
     }
+    #[cfg(windows)]
+    let failed = matches!(&phase, OpPhase::Failed(_));
     let (head, body) = match phase {
         OpPhase::Done => (t!("İşlem tamamlandı"), title),
         OpPhase::Failed(e) => (t!("İşlem başarısız oldu"), format!("{title}\n{e}")),
         OpPhase::Cancelled | OpPhase::Running => return,
     };
+    #[cfg(windows)]
+    {
+        let head = head.to_owned();
+        std::thread::spawn(move || {
+            // The installed app already has a branded AUMID. Keep a bounded set of recent
+            // notifications and use the same window-opening IPC as a normal app launch.
+            let tag = format!("op-{}", id % 16);
+            let lines: Vec<&str> = body.splitn(2, '\n').collect();
+            let notification = rf_win::toast_post::Toast {
+                tag: &tag, title: &head, lines: &lines, launch: "open", buttons: &[], stays: false,
+            };
+            if let Err(e) = rf_win::toast_post::show(crate::installer::APP_ID, &notification, |arg| {
+                if arg == "open" {
+                    let _ = rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), "");
+                }
+            }) {
+                log::debug!("operation notification unavailable: {e}");
+                // A portable copy or disabled Windows notification service may not have native
+                // toasts. Use a balloon only when an icon was explicitly requested; tray.rs
+                // rechecks that it is actually still present. Never register a temporary icon.
+                if TRAY_ON.load(Ordering::Relaxed) {
+                    rf_win::tray::notify(&head, &body);
+                } else if sound {
+                    if failed { rf_win::sound::error(); } else { rf_win::sound::notify(); }
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
     rf_win::tray::notify(head, &body);
 }
 

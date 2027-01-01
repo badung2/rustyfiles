@@ -1,4 +1,4 @@
-//! The folder tree section of the sidebar ("Klasörler", setting `sidebar_tree`, off by default).
+//! Expandable drive rows in the sidebar (setting `sidebar_tree`).
 //!
 //! The model is `rf_core::navtree::NavTree` (nodes, the open set, the rows, the follow rule, the keys); this file is the thin
 //! view on top of it: it lists folders off the UI thread when the model asks, watches the open folders, draws only the rows that
@@ -185,8 +185,33 @@ struct Goal {
     tries: u8,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DriveTreeSection {
+    Drives,
+    Network,
+}
+
+impl DriveTreeSection {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Drives => "drives",
+            Self::Network => "network",
+        }
+    }
+
+    fn includes(self, d: &rf_win::drives::Drive, s: &crate::settings::Settings) -> bool {
+        let shown = |k: &str| !s.sidebar_hidden.iter().any(|h| h == k);
+        if !shown("drives") || s.hidden_places.iter().any(|h| h.eq_ignore_ascii_case(&d.root.to_string_lossy())) {
+            return false;
+        }
+        let separate = shown("network") && s.sidebar_network_drives_apart && d.kind == DriveKind::Network;
+        separate == (self == Self::Network)
+    }
+}
+
 pub struct SidebarTree {
     model: NavTree,
+    section: DriveTreeSection,
     places: Entity<Places>,
     /// The window's icons: a customised folder's own icon on its row.
     images: Entity<crate::image_cache::ImageCache>,
@@ -224,8 +249,6 @@ pub struct SidebarTree {
     selected_in_view: bool,
     /// The window is an Open / Save dialog: a click goes to the folder there, whatever `sidebar_in_new_tab` says.
     in_dialog: bool,
-    /// The user's profile folder, asked once (the first root).
-    home: Option<PathBuf>,
     /// The open folder and the follow setting the model was last told about.
     followed: Option<(Option<PathBuf>, bool)>,
     /// The open place was Home at the last frame (issue 3186: see [`scroll_to_top_for_home`]).
@@ -249,6 +272,8 @@ impl EventEmitter<TreeEvent> for SidebarTree {}
 #[derive(Default)]
 pub struct Holder {
     view: Option<Entity<SidebarTree>>,
+    network_view: Option<Entity<SidebarTree>>,
+    network_sub: Option<gpui::Subscription>,
     scroll: ScrollHandle,
     /// The rail's hover peek has a handle of its own (issue 3054): the rail and the peek are both painted, and one handle shared by
     /// two lists of different heights (the peek's rows, headings and drive bars are taller than the rail's icons) took the height of
@@ -316,8 +341,15 @@ impl Holder {
         }
     }
 
-    pub(super) fn view(&self) -> Option<Entity<SidebarTree>> {
-        self.view.clone()
+    pub(super) fn views(&self) -> Vec<Entity<SidebarTree>> {
+        self.view.iter().chain(self.network_view.iter()).cloned().collect()
+    }
+
+    fn section(&self, section: DriveTreeSection) -> Option<Entity<SidebarTree>> {
+        match section {
+            DriveTreeSection::Drives => self.view.clone(),
+            DriveTreeSection::Network => self.network_view.clone(),
+        }
     }
 }
 
@@ -383,7 +415,9 @@ fn dir_item(e: &rf_core::Entry) -> DirItem {
         hidden: e.is_hidden(),
         system: e.is_system(),
         own_icon: rf_win::thumbs::folder_has_own_icon(e.attrs),
+        // Reparse-point directories are still navigable, but expanding them can follow a junction back into its own ancestors.
         leaf: false,
+        link: e.is_symlink() && !e.is_cloud_placeholder(),
     }
 }
 
@@ -409,7 +443,7 @@ fn root_icon_names(kind: RootKind) -> &'static [&'static str] {
 }
 
 impl SidebarTree {
-    fn new(places: Entity<Places>, images: Entity<crate::image_cache::ImageCache>, scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
+    fn new(section: DriveTreeSection, places: Entity<Places>, images: Entity<crate::image_cache::ImageCache>, scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
         let (tx, mut rx) = mpsc::unbounded::<Msg>();
         let task = cx.spawn(async move |this, cx| {
             while let Some(msg) = rx.next().await {
@@ -420,10 +454,10 @@ impl SidebarTree {
         });
         // drives come and go: the roots follow the sidebar's own list of places
         let sub = cx.observe(&places, |t, _, cx| t.refresh_roots(cx));
-        let tags_sub = cx.observe_global::<crate::tags::Tags>(|_, cx| cx.notify());
-        let theme_sub = cx.observe_global::<crate::settings::Settings>(|_, cx| cx.notify());
+        let theme_sub = cx.observe_global::<crate::settings::Settings>(|t, cx| t.refresh_roots(cx));
         let mut this = Self {
             model: NavTree::new(),
+            section,
             places,
             images,
             scroll,
@@ -444,7 +478,6 @@ impl SidebarTree {
             lens: None,
             selected_in_view: true,
             in_dialog: false,
-            home: dirs::home_dir(),
             followed: None,
             was_home: false,
             to_top: false,
@@ -454,7 +487,7 @@ impl SidebarTree {
             wanted: HashSet::new(),
             tx,
             _rx_task: task,
-            _subs: vec![sub, tags_sub, theme_sub],
+            _subs: vec![sub, theme_sub],
         };
         this.refresh_roots(cx);
         this
@@ -464,17 +497,15 @@ impl SidebarTree {
         self.epoch.elapsed().as_millis() as u64
     }
 
-    /// The profile folder first, then the drives, as the sidebar's places have them.
+    /// The visible drives, in the same order and group as the ordinary sidebar rows.
     fn refresh_roots(&mut self, cx: &mut Context<Self>) {
         let places = self.places.read(cx);
         if !places.loaded {
             return;
         }
         let mut specs = Vec::new();
-        if let Some(home) = self.home.clone() {
-            specs.push(RootSpec { label: rf_core::history::display_name(&home), path: home, kind: RootKind::Profile });
-        }
-        for d in &places.drives {
+        let settings = cx.global::<crate::settings::Settings>();
+        for d in places.drives.iter().filter(|d| self.section.includes(d, settings)) {
             // (an external hard disk is a fixed disk to Windows; it gets the eject button all the same, discussion 762)
             let kind = if d.external { RootKind::External } else { root_kind(d.kind) };
             specs.push(RootSpec { path: d.root.clone(), label: crate::places::drive_name(d), kind });
@@ -486,6 +517,7 @@ impl SidebarTree {
             return;
         }
         self.last_roots = key;
+        self.followed = None;
         let reqs = self.model.set_roots(specs, self.now());
         self.start_loads(reqs, cx);
         self.after_change(cx);
@@ -513,7 +545,13 @@ impl SidebarTree {
         let key = (cur.map(Path::to_path_buf), follow);
         if self.followed.as_ref() != Some(&key) {
             self.followed = Some(key);
-            let reqs = self.model.follow(cur, self.now(), follow);
+            let now = self.now();
+            let mut reqs = self.model.follow(cur, now, follow);
+            if follow {
+                if let Some(path) = cur {
+                    reqs.extend(self.model.open_drive_root(path, now, false));
+                }
+            }
             self.start_loads(reqs, cx);
             changed = true;
         }
@@ -650,6 +688,9 @@ impl SidebarTree {
     /// The row is the selected one; the window navigates, and the follow step that comes with the new place finds it done.
     fn select(&mut self, id: NodeId, path: PathBuf, cx: &mut Context<Self>) {
         self.model.select_node(id);
+        let reqs = self.model.open_drive_root(&path, self.now(), true);
+        self.start_loads(reqs, cx);
+        self.after_change(cx);
         let follow = self.follow_setting(cx);
         self.followed = Some((Some(path.clone()), follow));
         cx.emit(TreeEvent::Navigate(path));
@@ -1035,7 +1076,6 @@ impl SidebarTree {
         } else {
             None
         };
-        let tag_dot = info.path.parent().and_then(|_| crate::tags::first_color(info.path, cx));
         // Windows' own pictures for the roots: the Explorer look's, or the other look's with its switch on (issue 1211)
         let windows_icons = {
             let s = cx.global::<crate::settings::Settings>();
@@ -1043,16 +1083,20 @@ impl SidebarTree {
         };
         let icon_px = crate::workspace::sidebar_icon_px(cx.global::<crate::settings::Settings>());
         let root_drive_icon = (windows_icons
-            && matches!(root, Some(RootKind::Fixed | RootKind::Removable | RootKind::Network | RootKind::Optical)))
+            && matches!(root, Some(RootKind::Fixed | RootKind::Removable | RootKind::External | RootKind::Network | RootKind::Optical)))
         .then(|| {
             self.images.update(cx, |images, cx| {
                 images.shell_icon_ui(&info.path.to_string_lossy(), icon_px as u32, cx)
             })
         })
         .flatten();
+        let windows_folder = (windows_icons && root.is_none() && super::should_probe_sidebar_path(info.path)).then(|| {
+            self.images.update(cx, |images, cx| images.tab_icon(info.path.to_path_buf(), icon_px as u32, cx))
+        }).flatten();
         let windows_home = windows_icons && root == Some(RootKind::Profile);
         let icon_color = match root {
             Some(RootKind::Profile) => p.accent,
+            Some(_) if self.drive_at(info.path, cx).is_some_and(|d| d.no_media) => p.text_tertiary,
             Some(_) => p.text_secondary,
             None => theme::kind_color(crate::icons::Category::Folder, p.dark),
         };
@@ -1080,6 +1124,9 @@ impl SidebarTree {
             .flatten();
         let eject_hover = p.pressed;
         let row_h = row_height(ix, self.row_h, &self.taller);
+        let text_percent = cx.global::<crate::settings::Settings>().sidebar_text_percent;
+        let text_scale = if text_percent == 0 { 1. } else { f32::from(text_percent.clamp(75, 125)) / 100. };
+        let metrics = crate::settings::explorer_metrics();
         let space = root.and_then(|_| self.drive_at(info.path, cx)).and_then(|d| DriveSpace::of(cx.global::<crate::settings::Settings>()).lines(d, p));
         h_flex()
             .id(("tree-row", id as usize))
@@ -1096,7 +1143,10 @@ impl SidebarTree {
             .gap_1()
             .items_center()
             .rounded(theme::RADIUS_SM)
-            .text_sm()
+            .map(|d| if metrics { d.text_size(px(12.)) } else { d.text_sm() })
+            .when(text_percent != 0, |d| {
+                if metrics { d.text_size(px(12. * text_scale)) } else { d.text_size(px(14. * text_scale)).line_height(px((20. * text_scale).round())) }
+            })
             .relative()
             .when(cut < 0., |d| d.overflow_hidden())
             .when(selected && lens.is_none(), |d| d.bg(p.selection).child(theme::selection_pill(p)))
@@ -1134,7 +1184,7 @@ impl SidebarTree {
                     .relative()
                     .size(px(icon_px))
                     .flex_shrink_0()
-                    .child(match folder_picture.or(root_drive_icon) {
+                    .child(match folder_picture.or(root_drive_icon).or(windows_folder) {
                         // an animated pack icon plays only with an element id (scoped to this row's id)
                         Some(picture) if picture.frame_count() > 1 => img(picture).size(px(icon_px)).id("anim-icon").into_any_element(),
                         Some(picture) => img(picture).size(px(icon_px)).into_any_element(),
@@ -1143,8 +1193,7 @@ impl SidebarTree {
                             .size(px(icon_px))
                             .text_color(icon_color)
                             .into_any_element(),
-                    })
-                    .when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))),
+                    }),
             )
             .child(
                 div()
@@ -1178,9 +1227,9 @@ impl SidebarTree {
             })
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
-                // a double click opens or closes the folder, as in File Explorer's tree (issue 788); the first click went there
-                if ev.click_count() == 2 && can_expand {
-                    this.toggle(id, cx);
+                // A drive's first click already opens it; the second click must not immediately close it.
+                if ev.click_count() == 2 {
+                    if can_expand && root.is_none() { this.toggle(id, cx); }
                     return;
                 }
                 this.click_row(id, ev, cx);
@@ -1235,7 +1284,10 @@ impl SidebarTree {
 impl Render for SidebarTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
-        self.row_h = if cx.global::<crate::settings::Settings>().sidebar_extra_compact { 22. } else { ROW_H };
+        let s = cx.global::<crate::settings::Settings>();
+        let compact = s.sidebar_compact || s.sidebar_extra_compact;
+        let medium = s.sidebar_medium && !compact;
+        self.row_h = super::sidebar_row_height(super::sidebar_row_base_height(crate::settings::explorer_metrics(), s.windows_file_explorer_theme, false, false), compact, medium, s.sidebar_extra_compact);
         self.taller = self.taller_rows(f32::from(window.rem_size()), cx);
         let now = self.now();
         if let Some(row) = self.model.take_scroll_target() {
@@ -1301,9 +1353,9 @@ impl Render for SidebarTree {
         .w_full()
         .h(px(1.));
         div()
-            .id("folder-tree")
+            .id(if self.section == DriveTreeSection::Drives { "drive-tree" } else { "network-drive-tree" })
             .role(Role::Tree)
-            .aria_label(t!("Klasörler"))
+            .aria_label(if self.section == DriveTreeSection::Drives { t!("Sürücüler") } else { t!("Ağ") })
             .relative()
             .w_full()
             .h(px(row_top(n, self.row_h, &self.taller)))
@@ -1350,63 +1402,66 @@ impl Render for SidebarTree {
 // ---- the window's side ---------------------------------------------------------------------------
 
 impl Workspace {
-    /// Makes the tree when the setting is on (and drops it when it goes off). Called once per frame before the sidebar is built.
+    /// The normal Drives group and, if mapped drives are separate, its Network counterpart use the same lazy tree.
     pub(super) fn ensure_side_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let on = cx.global::<crate::settings::Settings>().sidebar_tree;
-        if !on {
-            if self.side_tree.view.is_some() {
-                self.side_tree.view = None;
-                self.side_tree.sub = None;
-            }
-            return;
-        }
+        let s = cx.global::<crate::settings::Settings>();
+        let shown = |k: &str| !s.sidebar_hidden.iter().any(|h| h == k);
+        let on = s.sidebar_tree && shown("drives");
+        let network = on && s.sidebar_network_drives_apart && shown("network");
         let in_dialog = self.picker.is_some();
-        if let Some(view) = self.side_tree.view.clone() {
-            // (a window becomes a dialog after it was made)
-            if view.read(cx).in_dialog != in_dialog {
-                view.update(cx, |t, _| t.in_dialog = in_dialog);
+        let (places, images, scroll) = (self.places.clone(), self.images.clone(), self.side_tree.scroll.clone());
+        for (section, want, view, sub) in [
+            (DriveTreeSection::Drives, on, &mut self.side_tree.view, &mut self.side_tree.sub),
+            (DriveTreeSection::Network, network, &mut self.side_tree.network_view, &mut self.side_tree.network_sub),
+        ] {
+            if !want {
+                *view = None;
+                *sub = None;
+                continue;
             }
-            return;
+            if let Some(tree) = view.as_ref() {
+                if tree.read(cx).in_dialog != in_dialog {
+                    tree.update(cx, |t, _| t.in_dialog = in_dialog);
+                }
+                continue;
+            }
+            let tree = cx.new(|cx| SidebarTree::new(section, places.clone(), images.clone(), scroll.clone(), cx));
+            *sub = Some(cx.subscribe_in(&tree, window, |this, _, ev: &TreeEvent, window, cx| this.on_tree_event(ev, window, cx)));
+            *view = Some(tree);
         }
-        let (places, scroll) = (self.places.clone(), self.side_tree.scroll.clone());
-        let images = self.images.clone();
-        let view = cx.new(|cx| SidebarTree::new(places, images, scroll, cx));
-        let sub = cx.subscribe_in(&view, window, |this, _, ev: &TreeEvent, window, cx| this.on_tree_event(ev, window, cx));
-        self.side_tree.view = Some(view);
-        self.side_tree.sub = Some(sub);
     }
 
-    /// Whether the sidebar that is being built shows the tree (the setting is on; not the rail, but the sidebar that comes out of it
-    /// does: an Open / Save dialog starts on the rail and never showed its folder tree, issue 6294). The drives are
-    /// the tree's roots then, and the separate "Sürücüler" section would show them a second time; the sidebar that comes out of the
-    /// rail keeps that section all the same, so that no row is another one than the icon the pointer was on.
+    /// The narrow rail and its hover peek keep the existing flat drive rows under the pointer.
     pub(super) fn shows_tree(&self, rail: bool) -> bool {
-        !rail && self.side_tree.view.is_some()
+        !rail && !self.in_rail_peek() && self.side_tree.view.is_some()
     }
 
-    /// Whether the "Klasörler" section is folded shut with a click on its heading (`Settings::sidebar_folded`): the heading stays,
-    /// the tree is not drawn.
-    pub(super) fn tree_folded(&self, cx: &App) -> bool {
-        cx.global::<crate::settings::Settings>().sidebar_section_folded("folders")
+    fn visible_trees(&self, cx: &App) -> Vec<Entity<SidebarTree>> {
+        self.side_tree.views().into_iter().filter(|v| {
+            let t = v.read(cx);
+            t.model.root_count() > 0 && !cx.global::<crate::settings::Settings>().sidebar_section_folded(t.section.key())
+        }).collect()
     }
 
-    /// The folder tree's focus, when the tree is on screen (the setting is on, the sidebar is open and not the rail, the section is
-    /// not folded): a stop of Tab.
-    pub(super) fn tree_focus(&self, cx: &App) -> Option<FocusHandle> {
-        (self.sidebar_open && self.shows_tree(self.sidebar_rail) && !self.tree_folded(cx)).then(|| self.side_tree.view.as_ref().map(|v| v.read(cx).focus.clone())).flatten()
+    /// Tab prefers the tree that already has the keyboard, and otherwise the one showing the open drive.
+    pub(super) fn tree_focus(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        if !self.sidebar_open || !self.shows_tree(self.sidebar_rail) {
+            return None;
+        }
+        let trees = self.visible_trees(cx);
+        trees.iter().find(|v| v.read(cx).focus.is_focused(window))
+            .or_else(|| trees.iter().find(|v| v.read(cx).model.marked_row().is_some()))
+            .or_else(|| trees.first()).map(|v| v.read(cx).focus.clone())
     }
 
-    /// The keyboard came to the tree with Tab: see `SidebarTree::keyboard_entered`.
-    pub(super) fn tree_keyboard_entered(&mut self, cx: &mut Context<Self>) {
-        if let Some(t) = self.side_tree.view.clone() {
+    pub(super) fn tree_keyboard_entered(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.visible_trees(cx).into_iter().find(|v| v.read(cx).focus.is_focused(window)) {
             t.update(cx, |t, cx| t.keyboard_entered(cx));
         }
     }
 
-    /// The rail's peek goes in and takes the tree with it: a tree that had the keyboard gives it back to the file list, or Enter and
-    /// Escape would reach nothing.
     pub(super) fn tree_leaves_with_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.side_tree.view.as_ref().is_some_and(|t| t.read(cx).focus.is_focused(window)) {
+        if self.side_tree.views().iter().any(|t| t.read(cx).focus.is_focused(window)) {
             cx.defer_in(window, |this, window, cx| this.focus_active(window, cx));
         }
     }
@@ -1423,10 +1478,11 @@ impl Workspace {
 
     fn on_tree_event(&mut self, ev: &TreeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
-            // not `navigate`: that gives the focus to the file list, and the tree keeps it like Explorer's navigation pane does
+            // Restore the tree's focus after the normal workspace navigation (including leaving the Task Manager page).
             TreeEvent::Navigate(path) => {
-                self.active_tab().clone().update(cx, |v, cx| v.open_place(Location::Path(path.clone()), cx));
-                self.search.update(cx, |s, cx| s.set_value("", window, cx));
+                let focus = self.visible_trees(cx).into_iter().find(|t| t.read(cx).focus.is_focused(window)).map(|t| t.read(cx).focus.clone());
+                self.navigate(Location::Path(path.clone()), window, cx);
+                if let Some(focus) = focus { window.focus(&focus, cx); }
             }
             TreeEvent::OpenTab(path, shift) => self.open_tab_as_set(Location::Path(path.clone()), *shift, window, cx),
             TreeEvent::Menu(path) => self.sidebar_menu(path.clone(), window, cx),
@@ -1449,39 +1505,17 @@ impl Workspace {
         }
     }
 
-    /// Adds the "Klasörler" section to the sidebar column (when the setting is on, the sidebar is not the rail) and the sidebar's own
-    /// menu on a right click in it (the sidebar's rows that have a menu of their own keep it).
-    pub(super) fn append_tree(&mut self, col: Stateful<Div>, cur: &Location, shown_elsewhere: bool, rail: bool, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        if rail {
+    /// Inserts actual drive roots and their children under the existing section header.
+    pub(super) fn append_drive_tree(&mut self, col: Stateful<Div>, section: DriveTreeSection, cur: &Location, shown_elsewhere: bool, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Some(view) = self.side_tree.section(section) else { return col };
+        let col = if section == DriveTreeSection::Drives {
+            col.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| this.sidebar_own_menu(window, cx)),
+            )
+        } else { col };
+        if cx.global::<crate::settings::Settings>().sidebar_section_folded(section.key()) || view.read(cx).model.root_count() == 0 {
             return col;
-        }
-        // With the setting off the sidebar is exactly as it was: not even a handler is added.
-        let Some(view) = self.side_tree.view.clone() else { return col };
-        let col = col.on_mouse_down(
-            MouseButton::Right,
-            cx.listener(|this, _: &MouseDownEvent, window, cx| this.sidebar_own_menu(window, cx)),
-        );
-        let folded = self.tree_folded(cx);
-        let heading = div().px_2().font_weight(FontWeight::SEMIBOLD).text_color(p.text_tertiary).child(t!("Klasörler"));
-        // (in the sidebar that comes out of the rail every heading is as high as the rail's line, issue 5330)
-        let heading = if self.in_rail_peek() {
-            rail_peek_heading(heading, cx.global::<crate::settings::Settings>().sidebar_extra_compact)
-        } else {
-            heading.pt_3().pb_1().text_xs()
-        };
-        let heading = self.sidebar_fold(
-            heading,
-            t!("Klasörler"),
-            "folders",
-            folded,
-            rail,
-            p,
-            cx,
-        );
-        // folded with a click on its heading, as the other sections (issues 351 and 1050), the tree is not drawn and does not follow
-        // the open folder: opened again, it catches up at its first frame
-        if folded {
-            return col.child(heading);
         }
         let path = match cur {
             Location::Path(p) if !rf_core::hyperdrive::is_cloud(p) => Some(p.clone()),
@@ -1504,7 +1538,6 @@ impl Workspace {
         col.track_scroll(&scroll).child(
             v_flex()
                 .when(bar, |d| d.pb(px(BAR_H)))
-                .child(heading)
                 .child(view),
         )
     }
@@ -1515,12 +1548,11 @@ impl Workspace {
     /// scrollbar to scroll to the left ... and I don't know how to reset it"; until then only Shift and the wheel, or a
     /// touchpad, moved it). `right` keeps it clear of the sidebar's own scrollbar.
     pub(super) fn tree_sideways_bar(&self, right: f32, thumb: Hsla, thumb_hover: Hsla, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // (no tree on screen to move sideways while its section is folded)
-        if self.tree_folded(cx) {
-            return None;
-        }
-        let view = self.side_tree.view.clone()?;
+        let trees = self.visible_trees(cx);
+        let view = trees.iter().find(|v| v.read(cx).model.marked_row().is_some() && v.read(cx).sideways_state().is_some())
+            .or_else(|| trees.iter().find(|v| v.read(cx).sideways_state().is_some()))?.clone();
         let (x, most, width) = view.read(cx).sideways_state()?;
+        let drag_view = view.clone();
         let (start, share) = bar_thumb(x, most, width);
         let (track, grab) = (self.side_tree.bar_track.clone(), self.side_tree.bar_grab.clone());
         let probe = canvas(
@@ -1562,23 +1594,19 @@ impl Workspace {
                 .child(probe)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         let (left, wide) = track.get();
-                        if wide > 1.0
-                            && let Some(view) = this.side_tree.view.clone()
-                        {
+                        if wide > 1.0 {
                             let at = f32::from(ev.position.x) - left - wide * share / 2.0;
                             view.update(cx, |t, cx| t.slide_bar_to(at, wide, cx));
                         }
                     }),
                 )
-                .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<TreeBarDrag>, _, cx| {
+                .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<TreeBarDrag>, _, cx| {
                     let (left, wide) = (f32::from(ev.bounds.origin.x), f32::from(ev.bounds.size.width));
                     let at = f32::from(ev.event.position.x) - left - this.side_tree.bar_grab.get();
-                    if let Some(view) = this.side_tree.view.clone() {
-                        view.update(cx, |t, cx| t.slide_bar_to(at, wide, cx));
-                    }
+                    drag_view.update(cx, |t, cx| t.slide_bar_to(at, wide, cx));
                 }))
                 .child(thumb_el)
                 .into_any_element(),
@@ -1632,6 +1660,30 @@ mod tests {
         assert_eq!(delete_target(Path::new(r"D:\joker")), Some(PathBuf::from(r"D:\joker")));
         assert_eq!(delete_target(Path::new(r"D:\")), None);
         assert_eq!(delete_target(Path::new(r"\\server\share\folder")), Some(PathBuf::from(r"\\server\share\folder")));
+    }
+
+    #[test]
+    fn drive_tree_roots_match_the_existing_drive_groups_and_hide_rules() {
+        use super::{DriveKind, DriveTreeSection};
+        let drive = |letter, kind| rf_win::drives::Drive {
+            root: PathBuf::from(format!(r"{letter}:\")), letter, kind, label: String::new(), total: 0, free: 0,
+            fs: String::new(), external: false, no_media: false,
+        };
+        let (fixed, net) = (drive('C', DriveKind::Fixed), drive('Y', DriveKind::Network));
+        let mut s = crate::settings::Settings::default();
+        assert!(DriveTreeSection::Drives.includes(&fixed, &s));
+        assert!(DriveTreeSection::Drives.includes(&net, &s));
+        assert!(!DriveTreeSection::Network.includes(&net, &s));
+        s.sidebar_network_drives_apart = true;
+        assert!(DriveTreeSection::Drives.includes(&fixed, &s));
+        assert!(DriveTreeSection::Network.includes(&net, &s));
+        assert!(!DriveTreeSection::Drives.includes(&net, &s));
+        s.sidebar_hidden.push("network".into());
+        assert!(DriveTreeSection::Drives.includes(&net, &s));
+        s.hidden_places.push(r"c:\".into());
+        assert!(!DriveTreeSection::Drives.includes(&fixed, &s));
+        s.sidebar_hidden.push("drives".into());
+        assert!(!DriveTreeSection::Drives.includes(&net, &s));
     }
 
     /// Issue 3186: a tab that opens on Home scrolls the sidebar back to its top once, not at every frame, and only while the tree follows.

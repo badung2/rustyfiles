@@ -1,7 +1,7 @@
 //! Notification-area (tray) icon and notifications, like Files' "keep running in the
 //! background": the icon stays while no window is open; clicking it opens a window, its menu
-//! offers New window / Quit. Notifications use the icon's balloon, which Windows 10/11 show as
-//! a regular toast — no packaging / AppUserModelID registration needed.
+//! offers New window / Quit. A legacy balloon may use an already visible icon, never add one.
+//! Installed editions can post native Windows notifications independently (toast_post.rs).
 //!
 //! Everything runs on its own thread with a hidden window; the public functions only post to it.
 
@@ -77,7 +77,7 @@ const WM_TRAY: u32 = WM_APP + 22;
 const ICON_ID: u32 = 1;
 
 thread_local! {
-    /// Thread-side state: whether the icon is shown on request (vs. only for a notification).
+    /// Thread-side state: the requested labels and whether the icon is registered.
     static STATE: std::cell::RefCell<(Option<Labels>, bool)> = const { std::cell::RefCell::new((None, false)) };
 }
 
@@ -88,7 +88,7 @@ fn tray() -> &'static Tray {
             .name("rf-tray".into())
             .spawn(move || unsafe {
                 let hinst = GetModuleHandleW(None).unwrap_or_default();
-                let class = w!("rustyfiles.Tray");
+                let class = w!("BDExplorerRF.Tray");
                 let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() };
                 RegisterClassW(&wc);
                 let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst.into()), None)
@@ -124,7 +124,7 @@ pub fn show(labels: Labels) {
     post(Cmd::Show(labels));
 }
 
-/// Removes the icon (a notification still adds it for a moment).
+/// Removes the icon. Notifications must not bring it back.
 pub fn hide() {
     post(Cmd::Hide);
 }
@@ -157,7 +157,7 @@ pub fn set_icon_file(file: Option<&str>) {
     }
 }
 
-/// A notification (toast) from rustyfiles. Respects Focus Assist / quiet hours.
+/// A notification on an explicitly requested, registered icon. Respects Focus Assist / quiet hours.
 pub fn notify(title: &str, body: &str) {
     post(Cmd::Notify { title: title.to_string(), body: body.to_string() });
 }
@@ -209,6 +209,11 @@ fn ensure_icon(hwnd: HWND, tooltip: &str) -> bool {
     copy_into(&mut nid.szTip, tooltip);
     unsafe {
         if Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+            // A process exit can race the add; do not leave a stale icon behind.
+            if LEAVING.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                return false;
+            }
             nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
             let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
             STATE.with(|s| s.borrow_mut().1 = true);
@@ -259,7 +264,15 @@ fn run_commands(hwnd: HWND) {
                 }
             }
             Cmd::Notify { title, body } => {
-                let temporary = ensure_icon(hwnd, "rustyfiles") && STATE.with(|s| s.borrow().0.is_none());
+                // NIF_INFO must not bypass Hide tray icon by registering a temporary icon.
+                if LEAVING.load(std::sync::atomic::Ordering::SeqCst)
+                    || !STATE.with(|s| {
+                        let state = s.borrow();
+                        state.0.is_some() && state.1
+                    })
+                {
+                    continue;
+                }
                 let mut nid = base(hwnd);
                 nid.uFlags = NIF_INFO;
                 nid.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
@@ -267,16 +280,6 @@ fn run_commands(hwnd: HWND) {
                 copy_into(&mut nid.szInfo, &body);
                 unsafe {
                     let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
-                }
-                if temporary {
-                    // the toast stays in the notification center; the icon goes after a while
-                    let h = hwnd.0 as isize;
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_secs(8));
-                        unsafe {
-                            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CMD, WPARAM(1), LPARAM(0));
-                        }
-                    });
                 }
             }
         }
@@ -370,9 +373,8 @@ enum TrayAction {
 
 /// What a `WM_TRAY` callback event (`LOWORD(lParam)`) should do.
 ///
-/// Clicking a notification balloon (`NIN_BALLOONUSERCLICK`) brings rustyfiles forward even when the icon was only added
-/// temporarily to post that notification (`icon_shown == false`), whereas clicks on the icon itself still require a
-/// requested tray icon.
+/// Clicking a notification balloon (`NIN_BALLOONUSERCLICK`) brings the app forward even if its icon was hidden
+/// after posting that balloon, whereas clicks on the icon itself still require a requested tray icon.
 fn tray_action(event: u32, icon_shown: bool) -> TrayAction {
     match event {
         x if x == WM_LBUTTONUP || x == NIN_SELECT || x == WM_LBUTTONDBLCLK => {
@@ -389,14 +391,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     let taskbar_created = *TASKBAR_CREATED.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
     match msg {
         WM_CMD => {
-            if wp.0 == 1 {
-                // end of a temporary (notification-only) icon
-                if STATE.with(|s| s.borrow().0.is_none()) {
-                    remove_icon(hwnd);
-                }
-            } else {
-                run_commands(hwnd);
-            }
+            run_commands(hwnd);
             LRESULT(0)
         }
         WM_TRAY => {
@@ -444,9 +439,19 @@ mod tests {
         let text = |s: &str| s.to_string();
         let labels = || super::Labels { tooltip: text("test"), open: text("a"), new_window: text("b"), settings: text(""), quit: text("c") };
         let wait = || std::thread::sleep(std::time::Duration::from_millis(1500));
+        super::notify("test", "hidden icon");
+        wait();
+        assert!(!there(), "a notification cannot register an initially hidden icon");
         super::show(labels());
         wait();
         assert!(there(), "shown");
+        super::hide();
+        super::notify("test", "hidden again");
+        wait();
+        assert!(!there(), "a notification cannot restore a hidden icon");
+        super::show(labels());
+        wait();
+        assert!(there(), "explicitly shown again");
         super::leave();
         wait();
         assert!(!there(), "gone with the window still there");
@@ -469,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn clicking_a_notification_balloon_opens_with_or_without_a_permanent_icon() {
+    fn clicking_a_previous_notification_balloon_can_open_even_after_hiding_the_icon() {
         use super::{TrayAction, tray_action};
         use windows::Win32::UI::Shell::{NIN_BALLOONSHOW, NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK, NIN_SELECT};
         use windows::Win32::UI::WindowsAndMessaging::{WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP};

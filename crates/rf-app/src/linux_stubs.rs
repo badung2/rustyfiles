@@ -391,11 +391,6 @@ pub mod picker {
     }
 }
 
-pub mod update_splash {
-    pub const ARG: &str = "--update-splash";
-    pub fn run() {}
-}
-
 pub mod installer {
     use gpui::*;
     pub const APP_ID: &str = "com.rustyfiles.linux";

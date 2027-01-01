@@ -2199,8 +2199,10 @@ pub struct Settings {
     /// Network (mapped) drives are listed in the sidebar's Network section instead of under Drives (off; discussion 1174). Only while
     /// the Network section is shown: hidden, they stay with the other drives.
     pub sidebar_network_drives_apart: bool,
-    /// A "Klasörler" section in the sidebar: the folder tree (drives and the profile folder as roots). Off by default.
+    /// Each drive row in its own sidebar section opens into a lazy folder tree.
     pub sidebar_tree: bool,
+    /// One-time migration from the former separate, disabled-by-default folder tree.
+    pub sidebar_tree_offered: bool,
     /// The tree opens the branch to the open folder, marks it and scrolls it into view after every navigation.
     pub sidebar_tree_follow: bool,
     /// Text typed into the address field that names no place that exists is tried as a program (`cmd`, `wt`, `"C:\Tools\x.exe" /s`) and
@@ -3333,7 +3335,8 @@ impl Default for Settings {
             sidebar_drive_free: false,
             sidebar_eject_button: true,
             sidebar_network_drives_apart: false,
-            sidebar_tree: false,
+            sidebar_tree: true,
+            sidebar_tree_offered: false,
             sidebar_tree_follow: true,
             address_commands: true,
             address_real_names: false,
@@ -4083,6 +4086,10 @@ impl Settings {
             self.search_as_you_type = true;
             self.search_as_you_type_offered = true;
         }
+        if !self.sidebar_tree_offered {
+            self.sidebar_tree = true;
+            self.sidebar_tree_offered = true;
+        }
         // older files: "restore_session = false" means "start with a new tab"
         if !self.restore_session && self.startup == StartupPref::Continue {
             self.startup = StartupPref::NewTab;
@@ -4569,6 +4576,23 @@ mod date_format_tests {
         let reloaded = Settings::parse_migrated(&saved).unwrap();
         assert_eq!(reloaded.date_format, DatePref::Application);
         assert!(reloaded.date_format_default_migrated);
+    }
+}
+
+#[cfg(test)]
+mod drive_tree_default_tests {
+    use super::Settings;
+
+    #[test]
+    fn drive_tree_is_enabled_once_and_later_opt_out_is_preserved() {
+        assert!(Settings::default().sidebar_tree);
+        let mut old = Settings { sidebar_tree: false, ..Settings::default() };
+        old.migrate();
+        assert!(old.sidebar_tree);
+        assert!(old.sidebar_tree_offered);
+        old.sidebar_tree = false;
+        let reopened = Settings::parse_migrated(&toml::to_string(&old).unwrap()).unwrap();
+        assert!(!reopened.sidebar_tree);
     }
 }
 

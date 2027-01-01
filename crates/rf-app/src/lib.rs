@@ -17,7 +17,7 @@ pub use linux_stubs::{dock, shell, video_thumb};
 pub(crate) use linux_stubs::{
     admin_helper, convert_video_helper, cursor_blur, desktop_page, dock_page, fast_start, glass,
     glass_watch, gpui_platform_windows, installer, picker, seer, shell_view, shellless, snip,
-    taskbar_preview, update_splash, video_thumb_helper,
+    taskbar_preview, video_thumb_helper,
 };
 
 mod actions;
@@ -171,8 +171,6 @@ mod share;
 mod taskbar_pin;
 #[cfg(windows)]
 mod taskbar_preview;
-#[cfg(windows)]
-mod update_splash;
 mod shelf_view;
 mod status_center;
 mod stopped_drives;
@@ -1696,9 +1694,9 @@ pub fn main() {
     if std::env::args().nth(1).as_deref() == Some("--shell-restart") {
         std::process::exit(shell_restart_cli(std::env::args().skip(2).collect()));
     }
-    // a copy of this exe showing the update window while the installed one is replaced
-    if std::env::args().nth(1).as_deref() == Some(update_splash::ARG) {
-        update_splash::run();
+    // Older versions started a separate copy with this argument to show their logo animation.
+    // The updater now shows native progress; a legacy invocation should not open an explorer window.
+    if std::env::args().nth(1).as_deref() == Some("--update-splash") {
         return;
     }
     // The start at sign-in: the dock first, before anything of the app's own is prepared (see `dock::control::start_early`). One

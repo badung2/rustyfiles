@@ -837,8 +837,9 @@ pub fn restart_to_update_saving(cx: &mut gpui::App) {
                 if !still_selected || !matches!(state(), State::Ready(_)) { update_notice(cx, crate::t!("Güncellemeleri denetle").into()); return; }
                 crate::workspace::save_all_sessions(cx);
                 crate::restart_windows::remember(cx);
-                let splash = crate::update_splash::launch();
-                match um.wait_exit_then_apply_updates(&asset, splash.is_some(), true, Vec::<String>::new()) {
+                // Let Velopack show its ordinary progress and error dialog. Do not start a copy
+                // of the installed executable containing the former RustyFiles logo animation.
+                match um.wait_exit_then_apply_updates(&asset, false, true, Vec::<String>::new()) {
                     Ok(()) => {
                         rf_win::handover::GATE.leave_now();
                         // Only stop companion processes once the verified updater was successfully scheduled.
@@ -847,7 +848,6 @@ pub fn restart_to_update_saving(cx: &mut gpui::App) {
                         crate::save_and_quit(cx);
                     }
                     Err(e) => {
-                        if let Some(mut s) = splash { let _ = s.kill(); }
                         crate::restart_windows::forget();
                         let reason = e.to_string();
                         set(State::Failed(reason.clone()));
@@ -1124,6 +1124,10 @@ mod tests {
         assert_eq!(rest.matches("restart_block_reason(cx)").count(), 2, "recheck running jobs after verification");
         assert!(rest.contains("crate::save_and_quit(cx)"));
         assert!(!rest.contains("std::process::exit"));
+        // Native updater progress/error feedback stays visible and there is no branded helper.
+        assert!(rest.contains("wait_exit_then_apply_updates(&asset, false, true,"));
+        assert!(!rest.contains("update_splash::launch"));
+        assert!(!include_str!("lib.rs").contains("mod update_splash;"));
     }
 
     use super::{DAY_MS, RATE_LIMIT_WAIT, State, progress_state, build_stamp, donate_answered, donate_due, is_beta, is_rate_limit, rate_limit_left, star_due, newer_than_waiting, asks_at_first_start, ticks_dialogs, window_counts_as_a_start, within};

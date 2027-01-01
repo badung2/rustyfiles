@@ -67,11 +67,10 @@ fn open_settings() {
     });
 }
 
-/// DirectLook's own icon: when its setting is on and rustyfiles has none (rustyfiles running in
-/// the background has one, with the settings in its menu): one icon, not two. `app_has_icon`: rustyfiles' icon is there now (its
-/// sign, `background::tray_sign`); the setting alone left no icon at all once rustyfiles had quit with background mode on.
-fn tray_wanted(own_setting: bool, app_has_icon: bool) -> bool {
-    own_setting && !app_has_icon
+/// DirectLook also respects BD Explorer's global hide-tray choice, even if an older
+/// DirectLook settings file explicitly requested its own icon.
+fn tray_wanted(own_setting: bool, app_has_icon: bool, hide_tray_icon: bool) -> bool {
+    own_setting && !app_has_icon && !hide_tray_icon
 }
 
 /// The word that the icon is to be looked at again reaches the app through this (the wait below runs on a thread of its own).
@@ -108,14 +107,14 @@ pub(super) fn png_save_finished(cx: &mut App) {
 }
 
 fn quit(cx: &mut App) {
-    rf_win::tray::hide();
+    rf_win::tray::leave();
     cx.quit();
 }
 
 fn sync_tray(cx: &App) {
     let sign = crate::background::tray_sign();
     let app_has_icon = rf_win::single_instance::is_announced(&sign);
-    if tray_wanted(cx.global::<LookSettings>().look_tray_icon, app_has_icon) {
+    if tray_wanted(cx.global::<LookSettings>().look_tray_icon, app_has_icon, cx.global::<crate::settings::Settings>().hide_tray_icon) {
         rf_win::tray::show(tray_labels());
     } else {
         rf_win::tray::hide();
@@ -379,11 +378,15 @@ mod tests {
     }
 
     #[test]
-    fn one_icon_in_the_notification_area_and_never_none() {
+    fn directlook_respects_the_global_hide_tray_setting() {
         use super::tray_wanted;
-        assert!(tray_wanted(true, false), "rustyfiles has no icon (it quit, or background mode is off): ours is there");
-        assert!(!tray_wanted(true, true), "rustyfiles' icon is there: not two");
-        assert!(!tray_wanted(false, false) && !tray_wanted(false, true), "turned off in DirectLook's settings");
+        assert!(tray_wanted(true, false, false), "explicitly requested and not globally hidden");
+        assert!(!tray_wanted(true, true, false), "only one icon when the main app shows its own");
+        assert!(!tray_wanted(false, false, false) && !tray_wanted(false, true, false), "DirectLook's own switch is off");
+        for main_icon in [false, true] {
+            assert!(!tray_wanted(true, main_icon, true), "global hide overrides even a saved DirectLook tray preference");
+            assert!(!tray_wanted(false, main_icon, true));
+        }
     }
 
     #[test]

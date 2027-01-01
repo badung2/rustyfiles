@@ -56,6 +56,8 @@ pub struct DirItem {
     /// Known to hold no folder (a look inside when its parent was listed): no arrow before it is opened, as in Explorer
     /// (discussion 1232). False when it was not looked at (a network drive, a cloud placeholder, a link, too many siblings).
     pub leaf: bool,
+    /// Directory link/junction: navigate it as usual, but never traverse it recursively in the drive tree.
+    pub link: bool,
 }
 
 /// The same visibility rules as the file list ([`crate::entry::Filter`]), for folders.
@@ -134,6 +136,7 @@ struct Node {
     root: Option<RootKind>,
     /// [`DirItem::leaf`]: no arrow while it has not been listed.
     leaf: bool,
+    link: bool,
     ver: u32,
     /// When the user closed it by hand (the follow rule leaves it closed for a while).
     user_collapsed_ms: Option<u64>,
@@ -347,6 +350,7 @@ impl NavTree {
             own_icon: false,
             root: None,
             leaf: false,
+            link: false,
             ver,
             user_collapsed_ms: None,
             seq: 0,
@@ -560,6 +564,7 @@ impl NavTree {
 
     pub fn can_expand(&self, id: NodeId) -> bool {
         let n = &self.nodes[id as usize];
+        if n.link { return false; }
         match n.load {
             Load::Loaded => n.children.iter().any(|&c| self.visible(c)),
             Load::Unloaded if n.leaf => false,
@@ -593,6 +598,7 @@ impl NavTree {
     /// been listed before shows what it has and is listed again quietly, together with the open
     /// folders below it, because nothing watched them while the branch was closed.
     fn expand_node(&mut self, id: NodeId, now_ms: u64, by_user: bool) -> Vec<LoadRequest> {
+        if self.nodes[id as usize].link { return Vec::new(); }
         let was = self.nodes[id as usize].expanded;
         self.expand_seq += 1;
         let seq = self.expand_seq;
@@ -655,9 +661,24 @@ impl NavTree {
         false
     }
 
+    /// Selecting a drive opens its immediate children, once; a manual collapse is respected by automatic follow.
+    pub fn open_drive_root(&mut self, path: &Path, now_ms: u64, by_user: bool) -> Vec<LoadRequest> {
+        let key = norm(path);
+        let Some(id) = self.roots.iter().copied().find(|&id| self.nodes[id as usize].key == key) else { return Vec::new() };
+        let n = &self.nodes[id as usize];
+        if n.root == Some(RootKind::Profile) || n.expanded
+            || (!by_user && n.user_collapsed_ms.is_some_and(|t| now_ms.saturating_sub(t) < COLLAPSE_GRACE_MS))
+        {
+            return Vec::new();
+        }
+        let reqs = self.expand_node(id, now_ms, by_user);
+        self.rebuild();
+        reqs
+    }
+
     /// The user opens or closes a node (chevron click).
     pub fn toggle(&mut self, id: NodeId, now_ms: u64) -> Vec<LoadRequest> {
-        if !self.live(id) {
+        if !self.live(id) || self.nodes[id as usize].link {
             return Vec::new();
         }
         let reqs = if self.nodes[id as usize].expanded {
@@ -817,7 +838,21 @@ impl NavTree {
             n.name = it.name.clone();
             self.repath_below(id);
         }
+        // A watched directory replaced by a junction must drop all children and old listing requests.
+        if it.link && !self.nodes[id as usize].link {
+            let ver = self.bump_gen();
+            let kids = std::mem::take(&mut self.nodes[id as usize].children);
+            for child in kids { self.free_subtree(child); }
+            let n = &mut self.nodes[id as usize];
+            n.expanded = false;
+            n.load = Load::Unloaded;
+            n.ver = ver;
+            n.inflight = false;
+            n.rescan_after = false;
+            n.open_below = 0;
+        }
         let n = &mut self.nodes[id as usize];
+        n.link = it.link;
         n.label = it.label.clone();
         n.hidden = it.hidden;
         n.system = it.system;
@@ -907,10 +942,10 @@ impl NavTree {
                 let existing = self.index.get(&ckey).and_then(|v| v.iter().copied().find(|&c| self.nodes[c as usize].parent == Some(id)));
                 match (existing, &ch.item) {
                     (Some(c), Some(it)) => {
-                        let before = (self.nodes[c as usize].name.clone(), self.nodes[c as usize].label.clone(), self.nodes[c as usize].hidden, self.nodes[c as usize].system);
+                        let before = (self.nodes[c as usize].name.clone(), self.nodes[c as usize].label.clone(), self.nodes[c as usize].hidden, self.nodes[c as usize].system, self.nodes[c as usize].link, self.nodes[c as usize].leaf);
                         self.apply_item(c, it);
                         let n = &self.nodes[c as usize];
-                        if before != (n.name.clone(), n.label.clone(), n.hidden, n.system) {
+                        if before != (n.name.clone(), n.label.clone(), n.hidden, n.system, n.link, n.leaf) {
                             resort = true;
                             touched = true;
                         }
@@ -1114,7 +1149,7 @@ impl NavTree {
                 self.reveal = None;
                 break;
             }
-            if matches!(state, Load::Failed(_)) || (!expanded && (blocked || !self.reveal_opens)) {
+            if self.nodes[cur as usize].link || matches!(state, Load::Failed(_)) || (!expanded && (blocked || !self.reveal_opens)) {
                 self.reveal = None;
                 break;
             }
@@ -1356,7 +1391,7 @@ mod tests {
     use super::*;
 
     fn item(name: &str) -> DirItem {
-        DirItem { name: name.into(), label: None, hidden: false, system: false, own_icon: false, leaf: false }
+        DirItem { name: name.into(), label: None, hidden: false, system: false, own_icon: false, leaf: false, link: false }
     }
 
     fn items(names: &[&str]) -> Vec<DirItem> {
@@ -1433,6 +1468,53 @@ mod tests {
         let t = tree();
         assert_eq!(labels(&t), vec![(0, "ali".to_string()), (0, "Yerel Disk (C:)".to_string()), (0, "Veri (D:)".to_string())]);
         assert!(t.can_expand(t.rows()[1].id), "a folder that was not listed yet shows a chevron");
+    }
+
+    #[test]
+    fn selecting_a_drive_lists_only_its_immediate_children_and_respects_collapse() {
+        let mut t = tree();
+        let path = Path::new(r"C:\");
+        let c = id_of(&t, r"C:\");
+        let load = t.open_drive_root(path, 1, true);
+        assert_eq!(load.len(), 1);
+        assert_eq!(load[0].path, path);
+        assert!(t.open_drive_root(path, 2, true).is_empty());
+        assert!(t.apply_listing(&load[0], Ok(items(&["Users", "Windows", "Program Files"])), 3).is_empty());
+        assert_eq!(labels(&t), [(0, "ali".to_string()), (0, "Yerel Disk (C:)".to_string()), (1, "Program Files".to_string()), (1, "Users".to_string()), (1, "Windows".to_string()), (0, "Veri (D:)".to_string())]);
+        t.toggle(c, 4);
+        assert!(t.open_drive_root(path, 5, false).is_empty(), "automatic follow respects manual collapse");
+        assert_eq!(labels(&t).len(), 3);
+        assert_eq!(t.open_drive_root(path, 6, true).len(), 1);
+    }
+
+    #[test]
+    fn junction_children_are_navigable_but_cannot_be_expanded_or_followed() {
+        let mut t = tree();
+        let c = id_of(&t, r"C:\");
+        let load = t.toggle(c, 0).remove(0);
+        let mut link = item("Back");
+        link.link = true;
+        t.apply_listing(&load, Ok(vec![link]), 1);
+        let id = id_of(&t, r"C:\Back");
+        assert!(!t.can_expand(id));
+        assert!(t.toggle(id, 2).is_empty());
+        assert!(t.follow(Some(Path::new(r"C:\Back\Windows")), 3, true).is_empty());
+        assert_eq!(t.path_of(id).and_then(Path::file_name).and_then(|n| n.to_str()), Some("Back"));
+    }
+
+    #[test]
+    fn replacing_an_open_directory_with_a_junction_closes_its_tree() {
+        let mut t = tree();
+        let load = t.toggle(id_of(&t, r"C:\"), 0).remove(0);
+        t.apply_listing(&load, Ok(items(&["Back"])), 0);
+        let id = id_of(&t, r"C:\Back");
+        let load = t.toggle(id, 1).remove(0);
+        let mut link = item("Back");
+        link.link = true;
+        assert!(t.apply_changes(Path::new(r"C:\"), vec![Change { name: "Back".into(), item: Some(link) }]));
+        assert!(t.apply_listing(&load, Ok(items(&["Other"])), 2).is_empty(), "stale reply must be discarded");
+        assert!(!t.can_expand(id));
+        assert!(!t.watch_set().iter().any(|p| p.file_name().and_then(|n| n.to_str()) == Some("Back")));
     }
 
     #[test]
