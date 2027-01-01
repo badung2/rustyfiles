@@ -3261,7 +3261,7 @@ mod duplicate_tab_tests {
 
 #[cfg(test)]
 mod new_tab_tests {
-    use super::new_tab_start;
+    use super::{new_tab_start, one_tab_per_window};
     use rf_core::Location;
     use std::path::PathBuf;
 
