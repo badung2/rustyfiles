@@ -387,7 +387,7 @@ fn bonus(k: Kind) -> i32 {
 /// Keyed by the setting's title (its Turkish source, as the pages draw it today); a test checks that every title still exists.
 /// The first 33 lines are the search words of origin/main, all kept.
 pub(crate) const WORDS: &[(&str, &str)] = &[
-    ("Güncellemeler", "manual check release releases download installer github update updates stable canary nightly beta test builds prerelease güncelleme sürüm beta test experimental test version take beta versions too never check stop update notifications güncelleme denetleme"),
+    ("Güncellemeler", "manual check release releases download installer github update updates stable canary nightly beta test builds prerelease güncelleme sürüm beta test experimental test version take beta versions too never check stop update notifications güncelleme denetleme whats new changelog release notes update tab page yenilikler sürüm notları güncelleme sekme 업데이트 릴리스 새 기능 변경 사항"),
     ("Pencere arka planı", "glass transparent see-through blur acrylic mica solid screenshot screen sharing cam şeffaf saydam bulanık ekran görüntüsü paylaşım hyperglass liquid glass transparency opacity not transparent opaque obs record recording screen share discord call stream capture black invisible snip kayıt yayın görünmüyor siyah стекло прозрачный размытие акрил слюда непрозрачный скриншот демонстрация экрана"),
     ("Menü arka planı", "glass transparent blur right-click context menu cam şeffaf saydam sağ tık acrylic mica transparency стекло прозрачный размытие контекстное меню правая кнопка"),
     ("Düz Dock (camsız)", "glass transparent see-through blur opaque taskbar screenshot screen sharing cam şeffaf saydam bulanık görev çubuğu ekran görüntüsü hyperglass transparency opacity not transparent obs record recording stream capture invisible black стекло прозрачный размытие непрозрачный панель задач скриншот демонстрация экрана убрать прозрачность"),
@@ -413,7 +413,6 @@ pub(crate) const WORDS: &[(&str, &str)] = &[
     ("Pencere kapatılınca arka planda çalışmaya devam et", "background tray fast start win+e speed arka plan tepsi hızlı açılış фон трей быстрый запуск скорость закрыл окно работает"),
     ("Windows başladığında rustyfiles'ı aç", "startup autostart boot sign in başlangıç otomatik başlat açılış автозапуск загрузка вход в систему старт"),
     ("Oturum açıldığında rustyfiles'ı aç", "startup autostart boot sign in login başlangıç otomatik başlat açılış"),
-    ("Güncellemeden sonra yenilikleri göster", "whats new changelog release notes update tab page yenilikler sürüm notları güncelleme sekme"),
     ("Masaüstüne kar yağsın", "snow falling desktop wallpaper new year christmas winter flakes kar masaüstü yılbaşı снег рабочий стол новый год снежинки"),
     ("Kar tanesi sayısı", "snow flakes amount density many thick kar yoğunluk снег снежинки количество густота плотность"),
     ("Kar tanesi boyutu", "snow flake size big small kar büyüklük снег размер снежинок крупные мелкие"),
@@ -592,7 +591,7 @@ const PHRASES: &[(&str, &[&str], &str)] = &[
     ("Alt+Tab rustyfiles'ın pencere değiştiricisini açsın", &["disable alt tab", "alt tab small", "turn off rustyfiles alt tab"], "Kapalıyken Windows'un kendi Alt+Tab'ı gelir; Dock çalışmaya devam eder."),
     ("HyperIsland: ses, medya ve aygıtlar için açılan ada (deneysel)", &["media pop up", "volume pop up", "media popup"], ""),
     ("Tüm tepsi simgeleri adada (^ paneli olmadan)", &["tray icons hidden", "icons in ^", "not hidden in the ^"], ""),
-    ("Güncellemeler", &["stayed on the beta", "switching to stable", "take beta versions too", "download updates automatically", "manual updates", "download installer"], "Sürümler sayfası"),
+    ("Güncellemeler", &["stayed on the beta", "switching to stable", "take beta versions too", "download updates automatically", "manual updates", "download installer", "release notes", "changelog"], "Sürümler sayfası"),
     ("Klasör ağacı", &["drives section missing"], "Klasör ağacı açıkken sürücüler ağacın içindedir."),
     ("Düzenini değiştirdiğiniz klasörler kendi düzenini korur", &["columns come back", "folders first does nothing", "layout resets"], "Düzenini değiştirdiğiniz klasörler kendi düzenini korur."),
     ("Hızlıyken gerçek imleci gizle", &["pointer disappears"], ""),
@@ -1075,6 +1074,8 @@ mod tests {
             ("taskbar slides up", "Windows görev çubuğu hiç kayarak çıkmasın"),
             ("media pop up", "HyperIsland: ses, medya ve aygıtlar için açılan ada (deneysel)"),
             ("beta", "Güncellemeler"),
+            ("release notes", "Güncellemeler"),
+            ("changelog", "Güncellemeler"),
             ("obs", "Pencere arka planı"),
             ("screenshot black", "Pencere arka planı"),
             ("wallpaper engine", "Hareketli duvar kâğıtlarıyla çalış (Wallpaper Engine, Lively)"),

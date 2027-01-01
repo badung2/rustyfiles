@@ -834,9 +834,9 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("git_path", Some(Tools), Child),
     p("docx_template", Some(Tools), Top),
     p("state_api", Some(Tools), Top),
-    // 1.12 Help and tips
-    p("quick_setup_closed", Some(Help), Top),
-    p("tips_off", Some(Help), Top),
+    // The Help page is not exposed. Retain the setup dismissal and tip preferences as compatible application state.
+    p("quick_setup_closed", None, Bookkeeping),
+    p("tips_off", None, Bookkeeping),
     // 1.14 not settings
     p("strip_answered_ms", None, Bookkeeping),
     p("discord_shown_ms", None, Bookkeeping),
@@ -1239,7 +1239,7 @@ pub(crate) enum Shown {
     Name,
     /// A switch: "Açık → Kapalı".
     Switch,
-    /// A switch that shows the field turned round (`tips_off` is drawn as "Öneriler", on while the field is false).
+    /// A switch that shows the field turned round (sidebar rail is off while the larger sidebar is shown).
     Flipped,
 }
 
@@ -1255,8 +1255,6 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("date_format", "Tarih biçimi", Shown::Name),
     ("decimal_sizes", "Boyut biçimi", Shown::Name),
     ("language", "Dil", Shown::Name),
-    ("quick_setup_closed", "Hızlı kurulum", Shown::Name),
-    ("tips_off", "Öneriler", Shown::Flipped),
     ("hide_tray_icon", "Tepsi simgesini gizle", Shown::Switch),
     ("run_in_background", "Pencere kapatılınca arka planda çalışmaya devam et", Shown::Switch),
     ("notify_long_ops", "Uzun işlemler bitince bildirim göster", Shown::Switch),
@@ -1850,11 +1848,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn legacy_updater_fields_have_no_visible_setting() {
-        for field in ["auto_update", "beta_updates", "show_whats_new", "dismissed_update"] {
+    fn hidden_update_and_help_fields_have_no_visible_setting() {
+        for field in ["auto_update", "beta_updates", "show_whats_new", "dismissed_update", "quick_setup_closed", "tips_off"] {
             assert_eq!(place_of(field).unwrap().role, Role::Bookkeeping);
             assert!(crate::settings_reset::sub_of_field(field).is_none());
             assert!(!LABELS.iter().any(|(name, ..)| *name == field));
+            assert!(link_of(field).is_none());
+            assert!(crate::settings_view::row_of_id(field).is_none());
         }
     }
 
@@ -1899,9 +1899,9 @@ impl Knob {
             assert!(lines.contains(&format!("Dosya uzantılarını göster: {} → {}", word(s.show_extensions), word(d.show_extensions))), "{lines:?}");
             assert_eq!(lines.len(), 2, "{lines:?}");
             // a switch drawn turned round says what the switch shows
-            let s = Settings { tips_off: !d.tips_off, ..Default::default() };
-            let lines = reset_lines(&s, &changed_on(&s, Sub::GeneralStartup), "Yardım ve ipuçları");
-            assert_eq!(lines, [format!("Öneriler: {} → {}", word(!s.tips_off), word(!d.tips_off))]);
+            let s = Settings { picker_sidebar_rail: !d.picker_sidebar_rail, ..Default::default() };
+            let lines = reset_lines(&s, &changed_on(&s, Sub::WindowsDialogs), "Aç / Kaydet");
+            assert_eq!(lines, [format!("Aç / Kaydet penceresinde kenar çubuğu açık: {} → {}", word(!s.picker_sidebar_rail), word(!d.picker_sidebar_rail))]);
             // a label that names a key names the one its command has now (issue 6326)
             let mut s = Settings { show_toolbar: !d.show_toolbar, ..Default::default() };
             s.keybindings.record("ctrl-f8", "ToggleToolbar");

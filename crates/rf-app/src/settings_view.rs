@@ -736,7 +736,7 @@ pub(crate) fn note_as(sub: Sub) {
 /// The old pages that give rows to sub-pages, and to which (in the order a sub-page shows rows from several pages). A page not in
 /// the list gives all its rows to its own sub-page (`nav::from_old`).
 const SOURCES: &[(Page, &[Sub])] = &[
-    (Page::General, &[Sub::GeneralLanguage, Sub::TabsOpening, Sub::GeneralStartup, Sub::Tabs, Sub::ContextMenu, Sub::TwinPane, Sub::Scrolling, Sub::HyperMouse, Sub::GeneralSeasonal]),
+    (Page::General, &[Sub::GeneralLanguage, Sub::TabsOpening, Sub::Tabs, Sub::ContextMenu, Sub::TwinPane, Sub::Scrolling, Sub::HyperMouse, Sub::GeneralSeasonal]),
     (Page::Actions, &[Sub::Shortcuts, Sub::ShortcutsGlobal]),
     (Page::Files, &[Sub::FilesView, Sub::FilesBehaviour, Sub::AppearanceBars, Sub::FilesDelete, Sub::FilesArchives, Sub::FilesCopy, Sub::FileSearch, Sub::GeneralLanguage, Sub::FilesSizes, Sub::AppearanceSidebar, Sub::Aliases]),
     (Page::Appearance, &[Sub::AppearanceTheme, Sub::AppearanceGlass, Sub::AppearanceText, Sub::AppearanceWindow, Sub::Tabs, Sub::AppearanceBars, Sub::AppearanceSidebar, Sub::FilesView, Sub::FilesPreview, Sub::AppearanceHome]),
@@ -3293,22 +3293,6 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             rows
         },
         cx,
-    ));
-    // the suggestions (suggest.rs): Quick setup on Home, the tips' strip (Help and tips, at M21)
-    part_at(v.len(), Sub::GeneralStartup);
-    v.push(card(
-        p,
-        L::Wand,
-        t!("Hızlı kurulum"),
-        Some(t!("Ana Sayfa'nın başında, rustyfiles'tan en iyi şekilde yararlanmak için önerilenler")),
-        button("quick-setup", p, t!("Ana Sayfa'da göster"), |_, cx| settings::update(cx, |s| s.quick_setup_closed = false)),
-    ));
-    v.push(card(
-        p,
-        L::Sparkles,
-        t!("Öneriler"),
-        Some(t!("İşe yarayacağı anda pencerenin altında tek satırlık bir öneri: her biri bir kez, günde en fazla bir tane")),
-        sw("tips", p, !s.tips_off, |s, v| s.tips_off = !v),
     ));
     part_at(v.len(), Sub::Tabs);
     // The new tab's folder is the list's own row now, there whatever the list says (it was left out unless "Seçtiğim klasör" was
@@ -11028,6 +11012,10 @@ mod placement_tests {
             assert!(super::row_of_id(f).is_some(), "{f} has a row but its id does not resolve");
         }
         assert!(resolved > 250, "only {resolved} ids resolve");
+        for field in ["quick_setup_closed", "tips_off", "auto_update", "beta_updates", "show_whats_new", "dismissed_update"] {
+            assert!(super::row_of_id(field).is_none(), "hidden row {field}");
+            assert_eq!(super::link_place(&format!("about/help#{field}")), (Some(Place::sub(Sub::Updates)), None));
+        }
         assert_eq!(super::link_place("Dock/Dock#dock_autohide").0, Some(Place::sub(Sub::DockGeneral)));
         assert_eq!(super::link_place("dock/dock#no_such_setting"), (Some(Place::sub(Sub::DockGeneral)), None));
         assert_eq!(super::link_place("dock/dock#Dock_Autohide"), (Some(Place::sub(Sub::DockGeneral)), None), "ids are kept as typed");

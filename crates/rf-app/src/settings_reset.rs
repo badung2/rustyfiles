@@ -51,6 +51,8 @@ use crate::settings_nav::Sub;
 pub(crate) const KEEP_ALWAYS: &[&str] = &[
     // Obsolete updater preferences: retained when reading older settings, never exposed as editable rows.
     "auto_update", "beta_updates", "show_whats_new", "dismissed_update",
+    // Hidden Help settings still govern legacy tips and remembered Home setup dismissal.
+    "quick_setup_closed", "tips_off",
     "disk_list_width",
 
     "strip_answered_ms", "discord_shown_ms", "discord_answered_ms", "discord_next_ms",
@@ -231,6 +233,17 @@ pub fn changed_all(settings: &Settings) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_help_state_is_not_reset_as_a_visible_setting() {
+        let mut s = Settings { quick_setup_closed: true, tips_off: true, ..Default::default() };
+        assert!(fields_on(Sub::GeneralStartup).is_empty());
+        assert!(changed_on(&s, Sub::GeneralStartup).is_empty());
+        reset_fields(&mut s, Sub::GeneralStartup);
+        assert!(s.quick_setup_closed && s.tips_off);
+        reset_all_fields(&mut s);
+        assert!(s.quick_setup_closed && s.tips_off);
+    }
 
     /// Every field is accounted for once: reset by exactly one page (its home's), or kept always, or kept private. A new field
     /// of `Settings` fails here (and in `settings_spec`'s placement test) until it is placed. The kept lists name only fields,
