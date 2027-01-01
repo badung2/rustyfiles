@@ -18019,7 +18019,9 @@ fn should_probe_sidebar_path(path: &Path) -> bool {
 
 #[cfg(test)]
 mod live_search_tests {
-    use super::*;
+    use super::{live_search_wait, search_target};
+    use rf_core::{Location, SearchKind};
+    use std::path::PathBuf;
 
     #[test]
     fn filename_and_content_search_wait_different_times_and_use_the_right_scope() {

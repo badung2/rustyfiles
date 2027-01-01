@@ -473,7 +473,8 @@ impl Render for ArgusView {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::ArgusView;
+    use windows::Win32::Foundation::HWND;
 
     #[test]
     fn a_foreign_window_cannot_park_the_current_host() {
