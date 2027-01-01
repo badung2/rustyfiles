@@ -115,7 +115,7 @@ fn link_in(programs: &Path, launcher: &Path, target: &dyn Fn(&Path) -> Option<Pa
 }
 
 /// A shortcut to `launcher` that carries `app_id` from the moment it is there (Windows reads a new one at once).
-fn write_link(link: &Path, launcher: &Path, app_id: &str) -> anyhow::Result<()> {
+pub(crate) fn write_link(link: &Path, launcher: &Path, app_id: &str) -> anyhow::Result<()> {
     use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};

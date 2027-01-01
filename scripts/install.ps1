@@ -28,9 +28,48 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $dest = Join-Path $env:LOCALAPPDATA "Programs\BDExplorerRF"
 $product = if ([Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'ko') { 'BD 탐색기' } else { 'BD Explorer' }
-$menuDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\BDExplorerRF'
+$menuDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'BDExplorerRF'
 $startMenu = Join-Path $menuDir "$product.lnk"
-$desktopLnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "$product (RF).lnk"
+$desktopDir = [Environment]::GetFolderPath("Desktop")
+$desktopLnk = Join-Path $desktopDir "$product (RF).lnk"
+$otherLanguage = if ($product -eq 'BD 탐색기') { 'BD Explorer' } else { 'BD 탐색기' }
+$oldMenu = Join-Path $menuDir "$otherLanguage.lnk"
+$oldDesktop = Join-Path $desktopDir "$otherLanguage (RF).lnk"
+$app = Join-Path $dest 'bd-explorer-rf.exe'
+$shell = New-Object -ComObject WScript.Shell
+function Owned-Link($path) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    try {
+        $link = $shell.CreateShortcut($path)
+        if ($link.TargetPath -ieq $app -and -not $link.Arguments) { return $link }
+    } catch { }
+    return $null
+}
+function Localize-Link($path, $oldPath, [bool]$create) {
+    $oldLink = Owned-Link $oldPath
+    if (Test-Path -LiteralPath $path) {
+        $ours = Owned-Link $path
+        if (-not $ours) { Write-Warning "Keeping another shortcut at $path"; return }
+        if ($oldLink -and $oldLink.WorkingDirectory -ieq $ours.WorkingDirectory -and $oldLink.Hotkey -eq $ours.Hotkey -and
+            $oldLink.WindowStyle -eq $ours.WindowStyle -and $oldLink.IconLocation -ieq $ours.IconLocation -and
+            ($oldLink.Description -eq $ours.Description -or $oldLink.Description -eq $otherLanguage)) {
+            Remove-Item -LiteralPath $oldPath -ErrorAction SilentlyContinue
+        }
+        return
+    }
+    if ($oldLink) {
+        Move-Item -LiteralPath $oldPath -Destination $path -ErrorAction Stop
+        return
+    }
+    if ($create) {
+        $lnk = $shell.CreateShortcut($path)
+        $lnk.TargetPath = $app
+        $lnk.WorkingDirectory = $dest
+        $lnk.Description = $product
+        $lnk.IconLocation = "$(Join-Path $env:WINDIR 'explorer.exe'),0"
+        $lnk.Save()
+    }
+}
 
 if ($Uninstall) {
     Get-Process bd-explorer-rf, bd-explorer-rf-directlook -ErrorAction SilentlyContinue | Stop-Process
@@ -67,7 +106,9 @@ if ($Uninstall) {
             Remove-Item "$classes\CLSID\$c" -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
-    Remove-Item $startMenu, $desktopLnk -ErrorAction SilentlyContinue
+    foreach ($path in @($startMenu, $oldMenu, $desktopLnk, $oldDesktop)) {
+        if (Owned-Link $path) { Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue }
+    }
     Remove-Item $dest -Recurse -Force -ErrorAction SilentlyContinue
     Write-Host "$product was removed. Settings stay in %APPDATA%\bd-explorer-rf; delete that folder to remove them too."
     return
@@ -138,15 +179,8 @@ foreach ($n in 'bd-explorer-rf.exe', 'bd-explorer-rf-directlook.exe') {
     }
 }
 
-$shell = New-Object -ComObject WScript.Shell
-foreach ($lnkPath in @($startMenu) + $(if ($Desktop) { @($desktopLnk) } else { @() })) {
-    $lnk = $shell.CreateShortcut($lnkPath)
-    $lnk.TargetPath = Join-Path $dest "bd-explorer-rf.exe"
-    $lnk.WorkingDirectory = $dest
-    $lnk.Description = $product
-    $lnk.IconLocation = "$(Join-Path $env:WINDIR 'explorer.exe'),0"
-    $lnk.Save()
-}
+Localize-Link $startMenu $oldMenu $true
+Localize-Link $desktopLnk $oldDesktop ([bool]$Desktop)
 if ($Default) {
     $app = Join-Path $dest "bd-explorer-rf.exe"
     # back up whatever per-user folder verbs exist before overwriting them (once)

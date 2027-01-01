@@ -7,9 +7,9 @@ Set-StrictMode -Version Latest
 $version = '0.10.1'
 $commit = 'f5dcdf717a2207e322218ed03a403c9b4dbb54e8'
 $tree = '5c9404cf9dc8997be341924fd0af9093b64fb7a3'
-$modifiedTree = '6c6ed1b22f44e44ad739060a145d22c2ae7c3ad0'
-$patchSha = '62c04fd24e235bb6b07f4ed432aa22f56f58e79bf58a73316711fce545b81cf6'
-$metadata = 'bd-explorer.embedded.3'
+$modifiedTree = '6fbde72dc8754e80a7240b2e23994424c7e46fcf'
+$patchSha = 'b2882f093d987d20b9c24eae90d57dcebd4a173d0d2aa1acff850edd82ea4e10'
+$metadata = 'bd-explorer.embedded.4'
 $rust = '1.101.0-x86_64-pc-windows-msvc'
 $upstream = 'https://github.com/Ray-lea/Argus'
 $patch = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../third_party_patches/argus/v0.10.1-bd-explorer-embedded.patch')).Path

@@ -32,6 +32,10 @@ pub fn reapply(icon: Option<String>) {
     #[cfg(windows)]
     std::thread::spawn(move || {
         rf_win::shell::ensure_com();
+        if let Ok(me) = std::env::current_exe() {
+            let n = rf_win::app_icon::localize_installed_shortcuts(&me, crate::installer::APP_ID);
+            if n > 0 { log::info!("app icon: {n} shortcut name(s) localized"); }
+        }
         let n = rf_win::app_icon::apply(icon.as_deref());
         if n > 0 { log::info!("app icon: {n} shortcut(s) changed"); }
     });

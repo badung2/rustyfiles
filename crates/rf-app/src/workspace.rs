@@ -943,11 +943,11 @@ fn session_text_width(
 }
 
 /// How long after the last letter the search box starts on the subfolders.
-const LIVE_SEARCH_WAIT_MS: u64 = 350;
+fn live_search_wait(kind: SearchKind) -> std::time::Duration {
+    std::time::Duration::from_millis(if kind == SearchKind::Content { 350 } else { 250 })
+}
 
 pub struct Workspace {
-    #[cfg(windows)]
-    argus: Option<Entity<argus_tab::ArgusView>>,
     tabs: Vec<Tab>,
     /// Compact overlay (small, always-on-top window): the placement to restore on exit.
     compact: Option<CompactRestore>,
@@ -991,6 +991,9 @@ pub struct Workspace {
     search_everywhere: bool,
     /// The wait after the last letter before the search box searches the subfolders; dropped (and so cancelled) by the next one.
     live_search: Option<Task<()>>,
+    search_composing: bool,
+    /// The pane and place whose search text the toolbar is showing.
+    search_field_place: Option<(EntityId, Location)>,
     /// (dark, system appearance) last pushed to the window frame (see render).
     frame_dark: Option<(bool, WindowAppearance)>,
     /// Background material last applied to the window.
@@ -2310,8 +2313,17 @@ fn timed_close_step<R>(what: &str, f: impl FnOnce() -> R) -> R {
 /// Every window, for quit paths that never go through `on_window_should_close` (see `save_and_quit`).
 pub(crate) fn hide_all_windows(cx: &mut App) {
     for w in cx.windows() {
-        let _ = w.update(cx, |_, window, _| Workspace::hide_window(window));
+        let _ = w.update(cx, |_, window, cx| {
+            #[cfg(windows)]
+            argus_tab::park_for(window, cx);
+            Workspace::hide_window(window);
+        });
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn stop_argus(cx: &mut App) {
+    argus_tab::stop(cx);
 }
 
 pub fn save_all_sessions(cx: &mut App) {
@@ -3444,7 +3456,8 @@ impl Workspace {
                     if !q.is_empty() || tab.read(cx).query_by_filter {
                         tab.update(cx, |v, cx| v.set_filter_query(q, cx));
                         // the filter's text replaces the search's: the box no longer shows it
-                        if !this.search.read(cx).value().is_empty() {
+                        if !matches!(tab.read(cx).location(), Location::Search { .. }) && !this.search.read(cx).value().is_empty() {
+                            this.live_search = None;
                             this.search.update(cx, |s, cx| s.set_value("", window, cx));
                         }
                     }
@@ -3500,17 +3513,10 @@ impl Workspace {
                 return;
             }
             if let InputEvent::Change = ev {
-                // typing takes the list away, so its highlight goes with it
+                // InputState emits Change for committed text, not IME preedit.
+                this.search_composing = false;
                 this.search_hist_sel = None;
-                let q = input.read(cx).value().to_string();
-                if q.trim().is_empty() {
-                    this.clear_search_results(cx);
-                } else if !this.search_contents {
-                    if let Some(tab) = this.tabs.get(this.active).map(|t| t.view().clone()) {
-                        tab.update(cx, |v, cx| v.set_query(q, cx));
-                    }
-                    this.schedule_live_search(cx);
-                }
+                this.schedule_live_search(cx);
             }
             // Clicking elsewhere closes the search history, not the input.
             if let InputEvent::Blur = ev {
@@ -3519,6 +3525,21 @@ impl Workspace {
                     this.search_hist_sel = None;
                     cx.notify();
                 }
+            }
+        }));
+
+        subs.push(cx.observe(&search, |this, input, cx| {
+            let composing = input.read(cx).is_composing();
+            if this.search_composing == composing { return; }
+            this.search_composing = composing;
+            if composing {
+                this.live_search = None;
+                if let Some(tab) = this.tabs.get(this.active).map(|t| t.view().clone()) {
+                    tab.update(cx, |v, cx| v.pause_live_search(cx));
+                }
+            } else {
+                // A composition can finish unchanged, without a Change event.
+                this.schedule_live_search(cx);
             }
         }));
 
@@ -3637,7 +3658,7 @@ impl Workspace {
             if let Some(ws) = ws.upgrade() {
                 timed_close_step("saving the session and the settings", || ws.update(cx, |w, cx| {
                     #[cfg(windows)]
-                    { w.stop_argus(cx); }
+                    { argus_tab::park_for(window, cx); }
                     w.save_session(window, cx);
                 }));
             }
@@ -3684,11 +3705,11 @@ impl Workspace {
             search_contents: false,
             search_everywhere: false,
             live_search: None,
+            search_composing: false,
+            search_field_place: None,
             frame_dark: None,
             applied_backdrop: None,
             backdrop_pref_seen: None,
-            #[cfg(windows)]
-            argus: None,
             glass_hwnd: 0,
             glass_dark: None,
             glass_failed: false,
@@ -4531,7 +4552,10 @@ impl Workspace {
             FolderEvent::ClearFilter => {
                 emitter.update(cx, |v, cx| v.set_query(String::new(), cx));
                 // the search box keeps what was typed into it after a click took the keyboard away
-                this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                if this.tabs.get(this.active).is_some_and(|tab| tab.view().entity_id() == emitter.entity_id()) {
+                    this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                    this.clear_search_results(cx);
+                }
                 if this.filter_bar {
                     this.toggle_filter_bar(window, cx);
                 }
@@ -4560,7 +4584,6 @@ impl Workspace {
                     s.set_value(q.clone(), window, cx);
                     s.focus(window, cx);
                 });
-                emitter.update(cx, |v, cx| v.set_query(q, cx));
                 this.schedule_live_search(cx);
                 cx.notify();
             }
@@ -4643,6 +4666,10 @@ impl Workspace {
 
     /// A place of the sidebar in a tab of its own (the middle button, Ctrl+click, or a click with `sidebar_in_new_tab` on).
     fn open_place_tab(&mut self, loc: Location, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(loc, Location::TaskManager) {
+            self.open_tab_beside(loc, None, true, window, cx);
+            return;
+        }
         // Home and the Recycle Bin that are open already: their tab comes forward, no second one (issue 300)
         if matches!(loc, Location::Home | Location::RecycleBin)
             && let Some(ix) = self.tab_showing(&loc, cx)
@@ -4724,6 +4751,9 @@ impl Workspace {
     pub fn open_tab(&mut self, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(windows)]
         if matches!(loc, Location::TaskManager) && self.focus_existing_argus(window, cx) {
+            if self.tabs.is_empty() {
+                self.open_tab(Location::Home, window, cx);
+            }
             return;
         }
         // Settings, the Recycle Bin and HyperDownload's page are one tab per window: a second request goes to the tab that is there
@@ -5112,6 +5142,10 @@ impl Workspace {
             return;
         }
         let other = ix != self.active;
+        #[cfg(windows)]
+        if !matches!(self.tabs[ix].left.read(cx).location(), Location::TaskManager) {
+            argus_tab::park_for(window, cx);
+        }
         self.filter_arrow_used = false;
         self.active = ix;
         self.tabs[ix].opener = None;
@@ -5128,22 +5162,7 @@ impl Workspace {
                 }
             }
         }
-        // the tab's text goes back where it was typed: the filter strip (opened again if another tab closed it) or the search box
-        let (q, by_filter) = {
-            let v = self.active_tab().read(cx);
-            if let Location::Search { query, .. } = v.location() {
-                (query.clone(), false)
-            } else {
-                (v.filter.query.clone(), v.query_by_filter)
-            }
-        };
-        self.sync_search_scope(window, cx);
-        if by_filter && !q.is_empty() {
-            self.filter_bar = true;
-            self.search.update(cx, |s, cx| s.set_value("", window, cx));
-        } else {
-            self.search.update(cx, |s, cx| s.set_value(q, window, cx));
-        }
+        self.restore_search_field(window, cx);
         self.finish_address_edit();
         self.close_palettes();
         self.focus_active(window, cx);
@@ -5273,7 +5292,7 @@ impl Workspace {
                     self.close_palettes();
                     if matches!(self.active_tab().read(cx).location(), Location::TaskManager) {
                         #[cfg(windows)]
-                        { self.stop_argus(cx); }
+                        { argus_tab::park_for(window, cx); }
                         self.active_tab().update(cx, |v, cx| v.replace_location(Location::Home, cx));
                         self.focus_active(window, cx);
                     } else {
@@ -5284,9 +5303,10 @@ impl Workspace {
             }
             // `remove_window` below does not go through `on_window_should_close`, so hide here: closing the last tab of
             // the last window must vanish at once, before the save and the indexer's shutdown (issue 3699).
+            mark_closing(crate::look::window::hwnd_of(window));
             Self::hide_window(window);
             #[cfg(windows)]
-            { self.stop_argus(cx); }
+            { argus_tab::park_for(window, cx); }
             self.save_session(window, cx);
             Self::release_preview_host(window);
             window.remove_window();
@@ -5295,7 +5315,7 @@ impl Workspace {
         let tab = self.tabs.remove(ix);
         #[cfg(windows)]
         if matches!(tab.left.read(cx).location(), Location::TaskManager) {
-            self.stop_argus(cx);
+            argus_tab::park_for(window, cx);
         }
         self.closed.push(tab.view().read(cx).location().clone());
         // a Settings or Recycle Bin tab of its own, closed while it is in front and still shows that page: the tab it was opened from
@@ -5402,13 +5422,6 @@ impl Workspace {
     }
 
     #[cfg(windows)]
-    fn stop_argus(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = self.argus.take() {
-            view.update(cx, |view, _| view.stop());
-        }
-    }
-
-    #[cfg(windows)]
     fn focus_existing_argus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(ix) = self.tab_showing(&Location::TaskManager, cx) {
             self.activate(ix, window, cx);
@@ -5421,39 +5434,28 @@ impl Workspace {
             if !ws.read(cx).tabs.iter().any(|tab| matches!(tab.left.read(cx).location(), Location::TaskManager)) {
                 continue;
             }
-            if handle.update(cx, |_, w, cx| {
-                ws.update(cx, |ws, cx| {
+            let activated = handle.update(cx, |_, w, cx| {
+                if going_away(crate::look::window::hwnd_of(w)) {
+                    return false;
+                }
+                let found = ws.update(cx, |ws, cx| {
                     if let Some(ix) = ws.tab_showing(&Location::TaskManager, cx) {
                         ws.activate(ix, w, cx);
+                        true
+                    } else {
+                        false
                     }
                 });
-                come_to_front(w);
-            }).is_ok() {
+                if found {
+                    come_to_front(w);
+                }
+                found
+            });
+            if matches!(activated, Ok(true)) {
                 return true;
             }
         }
         false
-    }
-
-    fn open_new_tab_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(windows)]
-        if self.picker.is_none() {
-            use crate::fluent_menu::{Item, Menu, MenuIcon};
-            let me = cx.entity().downgrade();
-            let explorer = me.clone();
-            let items = vec![
-                Item::action(t!("Dosya Gezgini"), MenuIcon::Lucide(L::FolderOpen), move |w, cx| {
-                    let _ = explorer.update(cx, |ws, cx| ws.open_new_tab(w, cx));
-                }).hint("Ctrl+T"),
-                Item::action(t!("Görev Yöneticisi"), MenuIcon::Lucide(L::Activity), move |w, cx| {
-                    let _ = me.update(cx, |ws, cx| ws.open_tab_beside(Location::TaskManager, None, true, w, cx));
-                }),
-            ];
-            let at = window.mouse_position();
-            crate::fluent_menu::show(Menu { quick: Vec::new(), items }, at, window, cx);
-            return;
-        }
-        self.open_new_tab(window, cx);
     }
 
     /// A new tab asked for by the user (Ctrl+T, "+", the tab menu): Home, or the folder of the tab in front when the setting says so.
@@ -6509,7 +6511,7 @@ impl Workspace {
     fn navigate(&mut self, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
         self.narrow_sidebar_open = false;
         if matches!(loc, Location::TaskManager) {
-            self.open_tab(loc, window, cx);
+            self.open_tab_beside(loc, None, true, window, cx);
             return;
         }
         // File navigation should not replace the task-manager tab.
@@ -6796,7 +6798,7 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
                 this.tab_dropdown_open = false;
-                this.open_new_tab_menu(window, cx);
+                this.open_new_tab(window, cx);
                 cx.notify();
             }));
         let card_w = (self.viewport_w - 16.).clamp(180., 280.);
@@ -7105,7 +7107,7 @@ impl Workspace {
     /// last row); Enter then takes the highlighted row. The list answered clicks only, so after
     /// opening search the arrows did nothing in it.
     fn search_history_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
-        if !self.search_mode || self.search_contents || !self.search.read(cx).value().trim().is_empty() {
+        if !self.search_mode || self.search_contents || self.search.read(cx).is_composing() || !self.search.read(cx).value().trim().is_empty() {
             return;
         }
         let down = match ev.keystroke.key.as_str() {
@@ -7126,65 +7128,126 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Settings -> "Search subfolders while typing": once the typing pauses, the search box searches the folder and everything in
-    /// it, without Enter. Not on pages that are no folder, and not remembered in the list of searches (Enter does that).
+    /// Both search modes use the same debounce and the same pane-specific cancellation. Enter bypasses the wait.
     fn schedule_live_search(&mut self, cx: &mut Context<Self>) {
         self.live_search = None;
-        if self.search_contents || !cx.global::<crate::settings::Settings>().search_as_you_type {
+        if self.tabs.is_empty() || self.search.read(cx).is_composing() { return; }
+        let q = self.search.read(cx).value().trim().to_string();
+        if q.is_empty() {
+            self.clear_search_results(cx);
             return;
         }
         let tab = self.active_tab().clone();
+        let from = tab.read(cx).location().clone();
+        let place = self.local_search_place(cx);
+        let Some((root, kind)) = search_target(&place, self.search_contents, self.search_everywhere) else {
+            if !self.search_contents && !matches!(from, Location::Search { .. }) {
+                tab.update(cx, |v, cx| v.set_query(q, cx));
+            }
+            return;
+        };
+        if !cx.global::<crate::settings::Settings>().search_as_you_type {
+            // With auto-search intentionally off, keep the old immediate folder filter and wait for Enter.
+            tab.update(cx, |v, cx| {
+                if let Location::Search { root: current_root, .. } = v.location().clone() {
+                    let to = Location::Search { root: root.clone(), query: q.clone(), kind }.cleaned();
+                    if *v.location() != to || v.search_waiting() {
+                        let place = v.places_searched(current_root, cx);
+                        v.replace_location(place, cx);
+                    } else {
+                        return;
+                    }
+                }
+                if kind == SearchKind::Name {
+                    v.set_query(q.clone(), cx);
+                }
+            });
+            self.note_search_field_place(cx);
+            return;
+        }
+        // A new pane or a new place cannot inherit a timer from the old one.
+        tab.update(cx, |v, cx| v.defer_live_search(root.clone(), q.clone(), kind, cx));
+        let expected = tab.read(cx).location().clone();
+        self.note_search_field_place(cx);
         self.live_search = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_millis(LIVE_SEARCH_WAIT_MS)).await;
+            cx.background_executor().timer(live_search_wait(kind)).await;
             let _ = this.update(cx, |this, cx| {
-                // (another tab came to the front during the wait: its box holds that tab's text, not the one typed here)
-                if !this.search_mode || this.search_contents || this.active_tab().entity_id() != tab.entity_id() {
+                if this.tabs.is_empty()
+                    || this.active_tab().entity_id() != tab.entity_id()
+                    || *tab.read(cx).location() != expected
+                    || this.search.read(cx).is_composing()
+                    || this.search.read(cx).value().trim() != q
+                    || this.search_contents != (kind == SearchKind::Content)
+                {
                     return;
                 }
-                let q = this.search.read(cx).value().trim().to_string();
-                // (one letter would walk the whole folder for almost every name in it)
-                if q.chars().count() == 1 {
+                if !cx.global::<crate::settings::Settings>().search_as_you_type {
+                    this.schedule_live_search(cx);
                     return;
                 }
-                let folder = match tab.read(cx).location() {
-                    Location::Path(path) | Location::Search { root: path, .. } | Location::Library { file: path, .. } => path.clone(),
-                    _ => return,
-                };
-                let root = if this.search_everywhere { PathBuf::new() } else { folder };
-                tab.update(cx, |v, cx| v.live_search(root, q, SearchKind::Name, cx));
+                tab.update(cx, |v, cx| v.live_search(root, q, kind, cx));
+                this.note_search_field_place(cx);
             });
         }));
     }
 
-    /// Searches the active tab's folder and its subfolders for `q`.
+    /// Searches now; an identical completed search is not started twice when Enter follows the debounce.
     fn run_search(&mut self, q: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.read(cx).is_composing() { return; }
+        self.live_search = None;
         if q.is_empty() {
+            self.clear_search_results(cx);
             return;
         }
-        let loc = self.active_tab().read(cx).location();
-        if loc.cloud_address().is_some() {
-            // No local root here: leave the filter made by typing in the current listing.
+        let place = self.local_search_place(cx);
+        let Some((root, kind)) = search_target(&place, self.search_contents, self.search_everywhere)
+            .or_else(|| (!self.search_contents && place.cloud_address().is_none()).then_some((PathBuf::new(), SearchKind::Name)))
+        else {
             self.focus_active(window, cx);
             return;
-        }
-        let kind = if self.search_contents { SearchKind::Content } else { SearchKind::Name };
-        let root = if kind == SearchKind::Content {
-            let Some(root) = content_search_root(loc) else { return };
-            root.to_path_buf()
-        } else if self.search_everywhere {
-            PathBuf::new()
-        } else {
-            match loc {
-                Location::Search { root, .. } | Location::Library { file: root, .. } => root.clone(),
-                l => l.path().map(Path::to_path_buf).unwrap_or_default(),
-            }
         };
-        self.live_search = None;
         if kind == SearchKind::Name {
             crate::settings::update(cx, |s| remember_search(&mut s.search_history, &q));
         }
         self.active_tab().clone().update(cx, |v, cx| v.live_search(root, q, kind, cx));
+        self.note_search_field_place(cx);
         self.focus_active(window, cx);
+    }
+
+    fn local_search_place(&self, cx: &App) -> Location {
+        let v = self.active_tab().read(cx);
+        match v.location() {
+            Location::Search { root, .. } if root.as_os_str().is_empty() => v.places_searched(root.clone(), cx),
+            place => place.clone(),
+        }
+    }
+
+    fn note_search_field_place(&mut self, cx: &App) {
+        let tab = self.active_tab();
+        self.search_field_place = Some((tab.entity_id(), tab.read(cx).location().clone()));
+    }
+
+    // Restore the search text owned by the active pane, not the search typed in another folder or pane.
+    fn restore_search_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.live_search = None;
+        self.search_composing = false;
+        let (q, by_filter, waiting) = {
+            let v = self.active_tab().read(cx);
+            if let Location::Search { query, .. } = v.location() {
+                (query.clone(), false, v.search_waiting())
+            } else {
+                (v.filter.query.clone(), v.query_by_filter, false)
+            }
+        };
+        self.sync_search_scope(window, cx);
+        let q = if by_filter { self.filter_bar |= !q.is_empty(); String::new() } else { q };
+        if self.search.read(cx).value().as_ref() != q.as_str() || self.search.read(cx).is_composing() {
+            self.search.update(cx, |s, cx| s.set_value(q, window, cx));
+        }
+        self.note_search_field_place(cx);
+        if waiting {
+            self.schedule_live_search(cx);
+        }
     }
 
     /// Under the empty search box: the searches run before (a click, or the arrows and Enter, run one again).
@@ -7902,7 +7965,7 @@ impl Workspace {
                 .hover(|s| s.bg(p.hover))
                 .child(new_tab_icon)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, window, cx| this.open_new_tab_menu(window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx)))
                 // a right click lists every tab, to find one among many (discussion 1101): the tab search of Ctrl+Shift+A
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_mouse_up(
@@ -8171,7 +8234,7 @@ impl Workspace {
             .child(Icon::new(L::Plus).size(icon::SM))
             .when(!collapsed, |d| d.child(t!("Yeni sekme")))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, window, cx| this.open_new_tab_menu(window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx)))
             // a right click lists every tab, to find one among many (discussion 1101), as the strip's "+" does
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(
@@ -9066,13 +9129,19 @@ impl Workspace {
         };
         // Explorer's access keys, as the file list's menu has them (issue 1456: R for Properties did nothing on a drive)
         crate::ctx_menu::own_access_keys(&mut items);
-        let menu = if cx.global::<crate::settings::Settings>().windows_file_explorer_theme {
-            crate::fluent_menu::show_context_original_icons(Menu { quick, items }, at, window, cx)
-        } else {
-            crate::fluent_menu::show(Menu { quick, items }, at, window, cx)
+        let settings = cx.global::<crate::settings::Settings>();
+        let inline = !settings.menu.shell_submenu;
+        let original = settings.windows_file_explorer_theme;
+        let model = Menu { quick, items };
+        // The same inline preference as the file list also applies to drive cards and the folder tree.
+        // Do not flash a Show more options row when the commands will replace it.
+        let menu = match (original, inline) {
+            (true, _) => crate::fluent_menu::show_context_original_icons_holding(model, at, inline.then_some("more"), window, cx),
+            (false, true) => crate::fluent_menu::show_context_holding(model, at, "more", window, cx),
+            (false, false) => crate::fluent_menu::show(model, at, window, cx),
         };
         let view = self.active_tab().downgrade();
-        crate::ctx_menu::load_shell_more(menu.downgrade(), rf_win::ctxmenu::ShellTarget::One(path), view, cx);
+        crate::ctx_menu::load_shell_more(menu.downgrade(), rf_win::ctxmenu::ShellTarget::One(path), view, inline, cx);
     }
 
     /// Renames a folder of the sidebar or the folder tree (its menu's Rename, issue 53): asks the new name, renames it off the
@@ -9352,6 +9421,9 @@ impl Workspace {
                 cx.spawn(async move |_, _| rf_win::dock::panel::hide(hwnd)).detach();
             }
             if self.tabs.len() <= 1 {
+                mark_closing(crate::look::window::hwnd_of(window));
+                #[cfg(windows)]
+                argus_tab::park_for(window, cx);
                 Self::hide_window(window);
                 self.save_session(window, cx);
                 Self::release_preview_host(window);
@@ -9395,12 +9467,28 @@ impl Workspace {
                             // the window's only tab went into another window: this one closes, whatever "When the last tab is closed" says
                             // (set to Home it stayed open on Home, issue 1294)
                             // `remove_window` below does not go through `on_window_should_close`, so hide here (issue 3699).
+                            mark_closing(crate::look::window::hwnd_of(window));
+                            #[cfg(windows)]
+                            argus_tab::park_for(window, cx);
                             Self::hide_window(window);
                             this.save_session(window, cx);
                             Self::release_preview_host(window);
                             window.remove_window();
                         } else {
                             this.release_tab(ix, window, cx);
+                        }
+                        #[cfg(windows)]
+                        if matches!(loc, Location::TaskManager) {
+                            cx.defer(move |cx| {
+                                let _ = handle.update(cx, |_, w, cx| {
+                                    ws.update(cx, |t, cx| {
+                                        t.open_tab(Location::TaskManager, w, cx);
+                                        t.tab_landed();
+                                    });
+                                    w.activate_window();
+                                });
+                            });
+                            return;
                         }
                         let _ = handle.update(cx, |_, w, cx| {
                             ws.update(cx, |t, cx| match split.filter(|(over, _)| *over == cx.weak_entity()) {
@@ -9625,6 +9713,7 @@ impl Workspace {
             .border_color(if self.search_mode { p.accent } else { p.border })
             .relative()
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.search.read(cx).is_composing() { return; }
                 if ev.keystroke.key == "escape" {
                     this.exit_search(window, cx);
                     cx.stop_propagation();
@@ -9643,10 +9732,11 @@ impl Workspace {
                         let on = this.search_everywhere;
                         crate::settings::update(cx, |s| s.picker_search_everywhere = on);
                     }
+                    this.schedule_live_search(cx);
                     cx.notify();
                 }))
             })
-            .child(mode_btn("search-kind", if contents { L::FileText } else { L::Folder }, contents, contents || content_search_root(&loc).is_some(), mode_tip, "", cx, Self::toggle_search_kind))
+            .child(mode_btn("search-kind", if contents { L::FileText } else { L::Folder }, contents, contents || content_search_root(&self.local_search_place(cx)).is_some(), mode_tip, "", cx, Self::toggle_search_kind))
             .child(mode_btn("toolbar-search-submit", L::Search, false, true, tip, keys, cx, |this, window, cx| {
                 let q = this.search.read(cx).value().trim().to_string();
                 if q.is_empty() {
@@ -9751,10 +9841,7 @@ impl Workspace {
             });
         }
         self.search.update(cx, |s, cx| s.set_placeholder(search_prompt(self.search_contents), window, cx));
-        let q = self.search.read(cx).value().trim().to_string();
-        if matches!(self.active_tab().read(cx).location(), Location::Search { .. }) && !q.is_empty() {
-            self.run_search(q, window, cx);
-        }
+        self.schedule_live_search(cx);
         cx.notify();
     }
 
@@ -9779,9 +9866,10 @@ impl Workspace {
                 // (a search started on Home has no folder: back to Home)
                 if let Location::Search { root, .. } = v.location().clone() {
                     let from = v.places_searched(root, cx);
-                    v.navigate(from, cx);
+                    v.replace_location(from, cx);
                 }
             });
+            self.note_search_field_place(cx);
         }
         cx.notify();
     }
@@ -12098,6 +12186,24 @@ impl Workspace {
                 bottom.push(row.into_any_element());
             }
         }
+        // Task Manager is a sidebar destination, never part of the new-tab button.
+        // Keep it directly above the Recycle Bin in the standard bottom layout.
+        #[cfg(windows)]
+        if self.picker.is_none() {
+            bottom.push(self.sidebar_item(
+                "sb-task-manager".into(),
+                L::Activity,
+                p.text_secondary,
+                t!("Görev Yöneticisi").into(),
+                Location::TaskManager,
+                cur == Location::TaskManager,
+                false,
+                None,
+                p,
+                cx,
+                &[],
+            ).into_any_element());
+        }
         // (it can be left out, Settings › Appearance › Sidebar sections: discussion 720)
         if bin_layout.recycle_in_list || bin_layout.recycle_at_bottom {
             let row = self.sidebar_item(
@@ -12397,7 +12503,7 @@ impl Workspace {
                 busy,
                 git: git.is_some(),
                 ide: ide_button.is_some(),
-                update: matches!(crate::installer::state(), crate::installer::State::Ready(_)) || crate::addons_page::update_waiting().is_some(),
+                update: matches!(crate::installer::state(), crate::installer::State::Ready(_) | crate::installer::State::Available(_)) || crate::addons_page::update_waiting().is_some(),
             };
             crate::transfer_view::strip(&self.ops, p, rf_core::transfer::strip_room(bar_w, held), window, cx)
         });
@@ -12475,8 +12581,9 @@ impl Workspace {
                             )
                     }))
                     .children(ide_button)
-                    // a downloaded update: one click restarts into it
-                    .children(matches!(crate::installer::state(), crate::installer::State::Ready(_)).then(|| {
+                    // A newer fork release is visible; only a click starts downloading, and a second click restarts.
+                    .children(matches!(crate::installer::state(), crate::installer::State::Ready(_) | crate::installer::State::Available(_)).then(|| {
+                        let ready = matches!(crate::installer::state(), crate::installer::State::Ready(_));
                         h_flex()
                             .id("update-ready")
                             .h(px(22.))
@@ -12486,11 +12593,12 @@ impl Workspace {
                             .rounded(theme::RADIUS_SM)
                             .text_color(p.accent)
                             .hover(|s| s.bg(p.hover))
-                            .child(Icon::new(L::RefreshCw).size(icon::XS))
-                            .child(t!("Güncelleme hazır"))
-                            .tooltip(|_, cx| rf_ui::tooltip::label(t!("Yeniden başlat ve güncelle"), cx))
-                            .on_click(|_, _, cx| {
-                                crate::installer::restart_to_update_saving(cx);
+                            .child(Icon::new(if ready { L::RefreshCw } else { L::Download }).size(icon::XS))
+                            .child(if ready { t!("Güncelleme hazır") } else { t!("Yeni sürüm var:") })
+                            .tooltip(move |_, cx| rf_ui::tooltip::label(if ready { t!("Yeniden başlat ve güncelle") } else { t!("İndir") }, cx))
+                            .on_click(move |_, _, cx| {
+                                if ready { crate::installer::restart_to_update_saving(cx); }
+                                else { crate::settings_view::download_update_now(cx); }
                             })
                     }))
                     // an add-on's new version: one click installs it (Settings › Add-ons can do it by itself)
@@ -14667,6 +14775,12 @@ impl Render for Workspace {
             window.set_rem_size(px(rem));
         }
         self.end_tab_drag_hints(cx);
+        if let Some(tab) = self.tabs.get(self.active).map(|t| t.view().clone()) {
+            let now = (tab.entity_id(), tab.read(cx).location().clone());
+            if self.search_field_place.as_ref() != Some(&now) {
+                self.restore_search_field(window, cx);
+            }
+        }
         let dialogs = self.dialogs(window, cx);
         let dialog_closed = self.dialog_keyboard.open && dialogs.is_empty();
         let list = self.tabs.get(self.active).map(|t| t.view().read(cx).focus.downgrade());
@@ -15397,21 +15511,15 @@ impl Render for Workspace {
         #[cfg(windows)]
         let content = {
             let task_here = matches!(self.active_tab().read(cx).location(), Location::TaskManager);
-            let keep = task_here || self.tabs.iter().any(|t| matches!(t.left.read(cx).location(), Location::TaskManager));
-            if !keep {
-                self.stop_argus(cx);
-            }
             let blocked = !dialogs.is_empty() || self.popups_open(cx)
                 || self.palette.is_some() || self.quick_jump.is_some()
-                || self.tab_dropdown_open;
-            if task_here {
-                let view = self.argus.get_or_insert_with(|| cx.new(|_| argus_tab::ArgusView::default())).clone();
-                view.update(cx, |view, _| view.allow(!blocked));
+                || self.tab_dropdown_open || cx.has_active_drag();
+            if task_here && !going_away(crate::look::window::hwnd_of(window)) {
+                let view = argus_tab::view(cx);
+                view.update(cx, |view, _| view.allow_in(window, !blocked));
                 div().size_full().child(view).into_any_element()
             } else {
-                if let Some(view) = &self.argus {
-                    view.update(cx, |view, _| view.allow(false));
-                }
+                argus_tab::park_for(window, cx);
                 content
             }
         };
@@ -17862,7 +17970,33 @@ fn content_search_root(loc: &Location) -> Option<&Path> {
         Location::Path(path) | Location::Search { root: path, .. } | Location::Library { file: path, .. } => path,
         _ => return None,
     };
-    (root.is_absolute() && !rf_win::ftp::is_remote(root) && !rf_core::hyperdrive::is_cloud(root)).then_some(root)
+    (root.is_absolute()
+        && !rf_win::drives::is_network_path(root)
+        && !rf_win::ftp::is_remote(root)
+        && !rf_core::hyperdrive::is_cloud(root)
+        && crate::archive_view::split(root).is_none())
+        .then_some(root)
+}
+
+fn search_target(loc: &Location, contents: bool, everywhere: bool) -> Option<(PathBuf, SearchKind)> {
+    if loc.cloud_address().is_some() { return None; }
+    if !matches!(loc, Location::Path(_) | Location::Search { .. } | Location::Library { .. } | Location::Home) && !loc.is_this_pc() {
+        return None;
+    }
+    if contents {
+        return content_search_root(loc).map(|root| (root.to_path_buf(), SearchKind::Content));
+    }
+    let root = if everywhere {
+        PathBuf::new()
+    } else {
+        match loc {
+            Location::Path(root) | Location::Search { root, .. } | Location::Library { file: root, .. } => root.clone(),
+            Location::Home => PathBuf::new(),
+            loc if loc.is_this_pc() => PathBuf::new(),
+            _ => return None,
+        }
+    };
+    Some((root, SearchKind::Name))
 }
 
 fn search_prompt(contents: bool) -> &'static str {
@@ -17881,6 +18015,26 @@ fn search_button_tip(loc: &Location) -> (&'static str, &'static str) {
 /// the user never opens WSL.
 fn should_probe_sidebar_path(path: &Path) -> bool {
     !rf_win::fastcopy::on_wsl(path)
+}
+
+#[cfg(test)]
+mod live_search_tests {
+    use super::*;
+
+    #[test]
+    fn filename_and_content_search_wait_different_times_and_use_the_right_scope() {
+        let folder = std::env::current_dir().unwrap();
+        let loc = Location::Path(folder.clone());
+        assert_eq!(live_search_wait(SearchKind::Name).as_millis(), 250);
+        assert_eq!(live_search_wait(SearchKind::Content).as_millis(), 350);
+        assert_eq!(search_target(&loc, false, false), Some((folder.clone(), SearchKind::Name)));
+        assert_eq!(search_target(&loc, true, false), Some((folder.clone(), SearchKind::Content)));
+        assert_eq!(search_target(&loc, true, true), Some((folder.clone(), SearchKind::Content)));
+        assert_eq!(search_target(&loc, false, true), Some((PathBuf::new(), SearchKind::Name)));
+        assert_eq!(search_target(&Location::Home, false, false), Some((PathBuf::new(), SearchKind::Name)));
+        assert_eq!(search_target(&Location::Home, true, false), None);
+        assert_eq!(search_target(&Location::TaskManager, false, false), None);
+    }
 }
 
 #[cfg(test)]

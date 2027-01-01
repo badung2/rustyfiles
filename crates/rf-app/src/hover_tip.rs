@@ -1037,6 +1037,11 @@ impl Render for HoverTipView {
 
 fn source_card(name: &str, snippet: &crate::source_search::Snippet, rows: usize, p: &Palette) -> AnyElement {
     use rf_ui::{h_flex, v_flex};
+    let match_style = HighlightStyle {
+        color: Some(rgb(if p.dark { 0xFFD36A } else { 0x8A4300 }).into()),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
     v_flex()
         .child(div().h(px(SOURCE_HEAD_H)).text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_nowrap()
             .overflow_hidden().text_ellipsis().text_color(p.text).child(name.to_owned()))
@@ -1046,7 +1051,10 @@ fn source_card(name: &str, snippet: &crate::source_search::Snippet, rows: usize,
                 .when(hit, |d| d.rounded(theme::RADIUS_SM).bg(p.selection))
                 .font_family("Cascadia Mono").text_size(px(12.))
                 .child(div().w(px(52.)).flex_shrink_0().text_right().text_color(if hit { p.accent } else { p.text_secondary }).child((n + 1).to_string()))
-                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(p.text).child(line.to_owned()))
+                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(p.text)
+                    .child(StyledText::new(line.text.clone()).with_highlights(
+                        line.matches.iter().cloned().map(|span| (span, match_style)).collect::<Vec<_>>(),
+                    )))
         }))
         .into_any_element()
 }

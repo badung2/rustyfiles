@@ -811,9 +811,10 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("language", Some(Language), Top),
     p("layout_direction", Some(Language), Top),
     p("date_format", Some(Language), Top),
+    p("date_format_default_migrated", None, Bookkeeping),
     p("decimal_sizes", Some(Language), Top),
     p("binary_prefixes", Some(Language), Top),
-    // Legacy updater preferences remain readable from old settings but have no visible row in the manual-update edition.
+    // Legacy automatic-download and pre-release preferences remain readable; this edition only checks automatically and installs on explicit user action.
     p("auto_update", None, Bookkeeping),
     p("beta_updates", None, Bookkeeping),
     p("show_whats_new", None, Bookkeeping),
@@ -852,6 +853,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("star_asked", None, Bookkeeping),
     p("starts", None, Bookkeeping),
     p("adaptive_offered", None, Bookkeeping),
+    p("search_as_you_type_offered", None, Bookkeeping),
     p("background_offered", None, Bookkeeping),
     p("background_notice_due", None, Bookkeeping),
     p("flight_offered", None, Bookkeeping),

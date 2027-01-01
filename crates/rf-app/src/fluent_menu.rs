@@ -423,8 +423,13 @@ pub fn show_context_holding(menu: Menu, pos: Point<Pixels>, hold: &'static str, 
 
 /// Opens a file-list context menu with the original app icons.
 pub fn show_context_original_icons(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
+    show_context_original_icons_holding(menu, pos, None, window, cx)
+}
+
+/// Keep the original application icons, with an optional pending extension row held back.
+pub fn show_context_original_icons_holding(menu: Menu, pos: Point<Pixels>, hold: Option<&'static str>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, true, None, 0., false, window, cx)
+    show_ex(menu, pos, None, explorer_context, true, hold, 0., false, window, cx)
 }
 
 /// Desktop menus match the Dock's popups in Automatic mode: glass even when their own window has none, and no glass while the Dock
@@ -1349,23 +1354,22 @@ fn menu_x(px: f32, width: f32, left: f32, right: f32) -> f32 {
     x.clamp(left, (right - width).max(left))
 }
 
-/// A late extension must not move the commands already under the pointer (issue 1998): the top edge stays. The menu grows down as far
-/// as the screen has room, and only what does not fit there scrolls. (With the height kept too, a menu with half a screen free under
-/// it hid its last row under a scroll bar.)
+/// Try to keep the already visible rows at their original top edge. If late shell extensions
+/// need more room, move up only as far as necessary; scroll only if the full monitor work area is too short.
 fn root_placement(ay: f32, bottom: f32, py: f32, h: f32, shown: Option<(f32, f32)>) -> (f32, f32) {
     let (top, edge) = menu_edges(ay, bottom);
     let h = h.min(edge - top);
-    let Some((y, height)) = shown else { return (menu_y(ay, bottom, py, h), h) };
-    let y = y.clamp(top, (edge - height).max(top));
-    (y, h.min(edge - y))
+    let Some((y, _height)) = shown else { return (menu_y(ay, bottom, py, h), h) };
+    (y.clamp(top, (edge - h).max(top)), h)
 }
 
-/// Whether the first level's window can be made taller where it stands, in place of a new window over it: the same menu with rows that
-/// came late, the same corner and width. (A new window shows its material a frame or more before its rows.)
+/// The same menu and width can grow (including a necessary upward adjustment) in its existing
+/// popup, preserving focus and avoiding a second entrance animation.
 fn grows_in_place(have: &LevelKey, wanted: &LevelKey) -> bool {
     have.root_gen == wanted.root_gen
         && have.path == wanted.path
-        && have.bounds.origin == wanted.bounds.origin
+        && have.bounds.origin.x == wanted.bounds.origin.x
+        && wanted.bounds.origin.y <= have.bounds.origin.y
         && have.bounds.size.width == wanted.bounds.size.width
         && have.bounds.size.height < wanted.bounds.size.height
 }
@@ -1430,6 +1434,11 @@ impl MenuView {
                 }
                 other => root.push(other.clone()),
             }
+        }
+        // A held row with no returned options was never inserted. Don't reset the open
+        // submenu, keyboard highlight, or popup generation when there is nothing to inline.
+        if at.is_none() {
+            return;
         }
         // no separator at an end or two in a row: Windows' own rows came in with separators of their own (issue 4351)
         self.root = Rc::new(without_stray_separators(root));
@@ -2451,26 +2460,29 @@ mod tests {
     }
 
     #[test]
-    fn late_shell_rows_do_not_move_the_menu_up_under_the_pointer() {
+    fn late_shell_rows_fit_full_work_area_without_an_unnecessary_scrollbar() {
         use super::root_placement;
         // A 1600 pixel display at 175%, with the pointer just below its middle (issue 1998).
         assert_eq!(root_placement(0., 914., 501., 490., None), (416., 490.));
-        assert_eq!(root_placement(0., 914., 501., 490., Some((501., 354.))), (501., 405.), "down to the edge of the screen, then it scrolls");
-        assert!(level_scrolls(490., Some(405.), Some(false)));
+        let (y, h) = root_placement(0., 914., 501., 490., Some((501., 354.)));
+        assert_eq!((y, h), (416., 490.), "expand and move only as far up as the new content needs");
+        assert!(!level_scrolls(490., Some(h), Some(true)));
+        assert!(level_scrolls(1000., Some(root_placement(0., 914., 501., 1000., Some((501., 354.))).1), Some(false)));
         assert_eq!(root_placement(-914., 0., -100., 260., Some((-268., 260.))), (-268., 260.));
         assert_eq!(root_placement(0., 914., 501., 300., Some((501., 90.))), (501., 300.));
         assert_eq!(root_placement(0., 1400., 501., 411., Some((501., 370.))), (501., 411.), "room below: no scroll bar");
     }
 
     #[test]
-    fn only_a_taller_menu_at_the_same_corner_grows_in_place() {
+    fn a_taller_menu_can_grow_in_place_even_when_it_must_move_up() {
         use super::{LevelKey, grows_in_place};
         use gpui::{Bounds, point, px, size};
         let key = |y: f32, w: f32, h: f32, path: Vec<usize>| LevelKey { root_gen: 0, path, bounds: Bounds::new(point(px(10.), px(y)), size(px(w), px(h))) };
         let have = key(50., 300., 370., vec![]);
         assert!(grows_in_place(&have, &key(50., 300., 411., vec![])));
         assert!(!grows_in_place(&have, &key(50., 300., 370., vec![])), "nothing changed");
-        assert!(!grows_in_place(&have, &key(20., 300., 411., vec![])), "moved");
+        assert!(grows_in_place(&have, &key(20., 300., 411., vec![])), "shift up to fit the height");
+        assert!(!grows_in_place(&have, &key(65., 300., 411., vec![])), "do not move it down");
         assert!(!grows_in_place(&have, &key(50., 320., 411., vec![])), "wider");
         assert!(!grows_in_place(&have, &key(50., 300., 411., vec![2])), "another level");
     }
@@ -2773,7 +2785,8 @@ mod tests {
             assert_eq!(submenu_x(x, w, left, right, true), inside_left);
         }
         let (y, h) = root_placement(top, bottom, -40., 5000., Some((-170., 100.)));
-        assert_eq!((y, y + h), (-170., inside_bottom), "late rows scroll without moving visible items");
+        assert_eq!((y, y + h), (inside_top, inside_bottom), "late oversized menus use the full monitor work area");
+        assert!(level_scrolls(5000., Some(h), Some(false)));
     }
 
     #[test]

@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use windows::{
     core::{BOOL, PCWSTR, w},
     Win32::{
-        Foundation::{E_FAIL, HWND, LPARAM, HLOCAL, LocalFree},
+        Foundation::{COLORREF, E_FAIL, HWND, LPARAM, HLOCAL, LocalFree},
         Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1}},
         Storage::FileSystem::CreateDirectoryW,
         System::{Com::{CoCreateGuid, CoTaskMemFree}, SystemInformation::GetSystemDirectoryW},
@@ -202,28 +202,89 @@ fn process_window(pid: u32) -> Option<isize> {
     data.1
 }
 
+// The application owns one guest, not each workspace. Closing or moving a task tab
+// only parks its native child; the process and its in-memory state stay intact.
+struct ArgusHost(Entity<ArgusView>);
+impl Global for ArgusHost {}
+
+pub(super) fn view(cx: &mut App) -> Entity<ArgusView> {
+    if let Some(host) = cx.try_global::<ArgusHost>() {
+        return host.0.clone();
+    }
+    let view = cx.new(|_| ArgusView::default());
+    cx.set_global(ArgusHost(view.clone()));
+    view
+}
+
+pub(super) fn park_for(window: &Window, cx: &mut App) {
+    let parent = HWND(crate::look::window::hwnd_of(window) as *mut _);
+    if let Some(view) = cx.try_global::<ArgusHost>().map(|host| host.0.clone()) {
+        view.update(cx, |view, _| view.park_for(parent));
+    }
+}
+
+pub(super) fn stop(cx: &mut App) {
+    if let Some(view) = cx.try_global::<ArgusHost>().map(|host| host.0.clone()) {
+        view.update(cx, |view, _| view.stop());
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ArgusView {
     gate: Arc<LaunchGate>,
     starting: bool,
     error: Option<io::ErrorKind>,
     guest: Option<OwnedArgus>,
+    // A hidden, non-GPUI top-level HWND keeps the child alive when a host window is destroyed.
+    parking: Option<HWND>,
     panel: Option<HWND>,
-    allowed: bool,
+    target: Option<HWND>,
     visible: bool,
     placed: Option<[i32; 4]>,
 }
 
 impl ArgusView {
-    pub(super) fn stop(&mut self) {
-        self.allow(false);
+    fn stop(&mut self) {
+        self.park();
         self.gate.cancel();
         self.guest = None;
     }
 
-    pub(super) fn allow(&mut self, allowed: bool) {
-        self.allowed = allowed;
-        if !allowed { self.hide(); }
+    pub(super) fn allow_in(&mut self, window: &Window, allowed: bool) {
+        let parent = HWND(crate::look::window::hwnd_of(window) as *mut _);
+        if !allowed {
+            self.park_for(parent);
+        } else if self.target != Some(parent) {
+            self.park();
+            self.target = Some(parent);
+        }
+    }
+
+    fn park_for(&mut self, parent: HWND) {
+        // Another Explorer window's render must not hide the active Argus tab.
+        if self.target == Some(parent) {
+            self.park();
+        }
+    }
+
+    fn park(&mut self) {
+        self.hide();
+        self.target = None;
+        self.placed = None;
+        if let (Some(panel), Some(parking)) = (self.panel, self.parking) {
+            unsafe {
+                if GetParent(panel).ok() != Some(parking) {
+                    let _ = SetParent(panel, Some(parking));
+                    if GetParent(panel).ok() != Some(parking) {
+                        log::warn!("Argus tab: could not park native host");
+                        // Do not leave a running guest attached to a workspace
+                        // that may now destroy the panel and its descendants.
+                        self.guest = None;
+                        self.error = Some(io::ErrorKind::Other);
+                    }
+                }
+            }
+        }
     }
 
     fn hide(&mut self) {
@@ -239,6 +300,12 @@ impl ArgusView {
         cx.spawn(async move |weak, cx| {
             let result = cx.background_spawn(async move { launch(&gate) }).await;
             let _ = weak.update(cx, |self_, cx| {
+                // A finished launch could be waiting for the UI thread at quit.
+                // Dropping its job here stops the guest rather than re-installing it.
+                if self_.gate.cancelled() {
+                    self_.starting = false;
+                    return;
+                }
                 if let Err(ref e) = result {
                     log::warn!("Argus tab: {e}");
                     self_.error = Some(e.kind());
@@ -262,7 +329,7 @@ impl ArgusView {
                             && unsafe { IsWindow(Some(HWND(guest.hwnd as *mut _))) }.as_bool()
                     });
                     if !alive {
-                        view.hide();
+                        view.park();
                         view.guest = None;
                         view.error = Some(io::ErrorKind::Other);
                         cx.notify();
@@ -282,14 +349,24 @@ impl ArgusView {
             ).as_bool() {
                 return Err(Error::new(E_FAIL, "Argus DPI modes differ"));
             }
+            // Reparent this same-panel handle between workspaces; do not repeatedly
+            // reparent or re-create the cross-process Argus window itself.
+            let parking = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""),
+                WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 1, 1, None, None, None, None)?;
+            self.parking = Some(parking);
             let panel = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!(""),
-                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 1, 1, Some(parent), None, None, None)?;
+                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 1, 1, Some(parking), None, None, None)?;
             self.panel = Some(panel);
             let style = GetWindowLongPtrW(child, GWL_STYLE) as u32;
             let chrome = (WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0;
             SetWindowLongPtrW(child, GWL_STYLE, ((style & !chrome) | WS_CHILD.0) as isize);
             let ex = GetWindowLongPtrW(child, GWL_EXSTYLE) as u32;
-            SetWindowLongPtrW(child, GWL_EXSTYLE, ((ex & !WS_EX_APPWINDOW.0) | WS_EX_TOOLWINDOW.0) as isize);
+            // Top-level Argus fades use WS_EX_LAYERED and a transient alpha.
+            // An embedded child must be opaque even if a previous state left this bit set.
+            if ex & WS_EX_LAYERED.0 != 0 {
+                let _ = SetLayeredWindowAttributes(child, COLORREF(0), 255, LWA_ALPHA);
+            }
+            SetWindowLongPtrW(child, GWL_EXSTYLE, ((ex & !(WS_EX_APPWINDOW | WS_EX_LAYERED).0) | WS_EX_TOOLWINDOW.0) as isize);
             let _ = SetParent(child, Some(panel));
             if GetParent(child).ok() != Some(panel) {
                 return Err(Error::new(E_FAIL, "Argus could not attach to the tab"));
@@ -299,7 +376,8 @@ impl ArgusView {
     }
 
     fn place(&mut self, bounds: Bounds<Pixels>, window: &Window) {
-        if !self.allowed { return; }
+        let parent = HWND(crate::look::window::hwnd_of(window) as *mut _);
+        if self.target != Some(parent) || self.error.is_some() { return; }
         let Some(child) = self.guest.as_ref().map(|g| HWND(g.hwnd as *mut _)) else { return };
         let px = |v: Pixels| (f32::from(v) * window.scale_factor()).round() as i32;
         let area = [px(bounds.left()), px(bounds.top()), px(bounds.right()) - px(bounds.left()), px(bounds.bottom()) - px(bounds.top())];
@@ -307,14 +385,29 @@ impl ArgusView {
             self.hide();
             return;
         }
-        let parent = HWND(crate::look::window::hwnd_of(window) as *mut _);
         if self.panel.is_none() && let Err(e) = self.attach(parent, child) {
             log::warn!("Argus tab: {e}");
+            self.park();
             self.error = Some(io::ErrorKind::Other);
             self.guest = None;
             return;
         }
         let Some(panel) = self.panel else { return };
+        // Bounds are measured in the target window's own device pixels. The old
+        // canvas, if still queued, was rejected by the target check above.
+        unsafe {
+            if GetParent(panel).ok() != Some(parent) {
+                self.hide();
+                let _ = SetParent(panel, Some(parent));
+                if GetParent(panel).ok() != Some(parent) {
+                    log::warn!("Argus tab: could not retarget native host");
+                    self.park();
+                    self.error = Some(io::ErrorKind::Other);
+                    return;
+                }
+                self.placed = None;
+            }
+        }
         let [x, y, width, height] = area;
         unsafe {
             if self.placed != Some(area) {
@@ -339,13 +432,18 @@ impl Drop for ArgusView {
         if let Some(panel) = self.panel.take() {
             unsafe { let _ = DestroyWindow(panel); }
         }
+        if let Some(parking) = self.parking.take() {
+            unsafe { let _ = DestroyWindow(parking); }
+        }
     }
 }
 
 impl Render for ArgusView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = crate::theme::Palette::for_window(window);
-        if self.allowed && self.guest.is_none() && !self.starting && self.error.is_none() {
+        if self.target == Some(HWND(crate::look::window::hwnd_of(window) as *mut _))
+            && self.guest.is_none() && !self.starting && self.error.is_none()
+        {
             self.begin(cx);
         }
         let place = cx.entity().downgrade();
@@ -370,5 +468,26 @@ impl Render for ArgusView {
         };
         div().relative().size_full().flex().items_center().justify_center().bg(p.content_bg)
             .text_sm().text_color(p.text_secondary).children(message).child(host)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_foreign_window_cannot_park_the_current_host() {
+        // No native windows are created by this ownership-state test.
+        let owner = HWND(1usize as *mut _);
+        let other = HWND(2usize as *mut _);
+        let mut view = ArgusView::default();
+        view.target = Some(owner);
+        view.placed = Some([10, 20, 100, 200]);
+        view.park_for(other);
+        assert_eq!(view.target, Some(owner));
+        assert_eq!(view.placed, Some([10, 20, 100, 200]));
+        view.park_for(owner);
+        assert_eq!(view.target, None);
+        assert_eq!(view.placed, None);
     }
 }

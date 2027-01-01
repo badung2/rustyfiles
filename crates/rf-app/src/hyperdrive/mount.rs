@@ -440,6 +440,9 @@ pub(super) fn reconcile(generation: u64, cx: &mut App) {
     for name in removed { drain(generation, &name, cx); }
 }
 
+/// An updater must not abandon a mounted drive or its outstanding writes.
+pub(crate) fn has_active_drives() -> bool { MANAGER.lock().drives.active() }
+
 // Defer the caller's action before it can invalidate the helper. The last
 // successful unmount resumes it. Cancel and errors leave the switch on.
 pub(crate) fn defer(end: End, cx: &mut App) -> bool {

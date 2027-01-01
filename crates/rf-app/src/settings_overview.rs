@@ -124,7 +124,15 @@ fn value_and_control(id: &'static str, p: &Palette, s: &Settings, cx: &mut App) 
     match id {
         "preset:run_mode" => (run_mode_words_now(s, cx).unwrap_or_default().to_string(), None),
         "preset:glass" => (glass_preset_name(crate::glass_preset::of(s)).to_string(), Some(glass_preset_select(p, s))),
-        "action:manual_updates" => (t!("Sürümler sayfası").into(), None),
+        "action:manual_updates" => {
+            use crate::installer::State;
+            let summary = match crate::installer::state() {
+                State::Available(v) => format!("{} {v}", t!("Yeni sürüm var:")),
+                State::Ready(v) => format!("{v} · {}", t!("Güncelleme hazır")),
+                _ => format!("{} {}", t!("Sürüm"), crate::installer::version()),
+            };
+            (summary, None)
+        },
         "menu_show_all" => (on_off(s.menu_show_all).to_string(), Some(sw("menu-all", p, s.menu_show_all, |s, v| s.menu_show_all = v))),
         "launch_in_new_window" => (launch_window_choices().into_iter().find(|(c, _)| *c == s.launch_in_new_window).map(|(_, l)| l).unwrap_or_default(), Some(launch_window_control(p, s))),
         "desktop_live_wallpaper" => match crate::desktop_page::switch_of(s, id) {

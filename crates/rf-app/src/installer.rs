@@ -4,7 +4,9 @@
 //! updates.
 
 use crate::settings::SettingsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::io::Read;
+use sha2::{Digest, Sha256};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -13,9 +15,8 @@ use velopack::{VelopackAsset, VelopackAssetFeed};
 use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp};
 
 pub const REPO: &str = "https://github.com/badung2/rustyfiles";
-/// Where the nightly builds are published. A repository of their own: an installed copy reads only the ten newest releases of
-/// [`REPO`], so a build a day there would push the stable release out of that list (and be announced everywhere a release is).
-const NIGHTLY_REPO: &str = REPO;
+pub const PACK_ID: &str = "bd-explorer-rf";
+pub const RELEASE_CHANNEL: &str = "win";
 /// AppUserModelID of the installed app (Velopack names shortcuts "velopack.<pack id>").
 pub const APP_ID: &str = "velopack.bd-explorer-rf";
 
@@ -65,17 +66,8 @@ pub fn applies_update_at_start(first_arg: Option<&str>, packaged: bool, pending:
 
 /// First thing in `main`: Velopack's install / update / uninstall hooks run here and exit.
 pub fn startup() {
-    let first = std::env::args().nth(1);
-    // one value only: the settings are loaded properly later, with their side effects (a full parse here also delayed every forwarded launch)
-    let (dismissed, channel) = crate::settings::Settings::update_choices_only();
-    set_update_channel(channel);
-    // (a beta also asks: a nightly build from before it, downloaded earlier, must not be put over it, issue 6384; and so does any copy
-    // with a test build waiting: it may be one from a channel the user has left since)
-    let asks = dismissed.is_some() || (is_beta(env!("CARGO_PKG_VERSION")) && !is_nightly(env!("CARGO_PKG_VERSION"))) || test_build_waits();
-    let pending = asks.then(manager).flatten().and_then(|um| um.get_update_pending_restart()).map(|asset| asset.Version);
-    let _ = (first, dismissed, pending);
     VelopackApp::build()
-        // This fork has no published update feed; never apply the upstream package.
+        // Only the explicit Restart and update action may apply an update.
         .set_auto_apply_on_startup(false)
         // (an install registers nothing new by itself: what a new install may take over is asked in its first window, `ask_first_start`)
         .on_after_install_fast_callback(|_| after_install_or_update())
@@ -91,6 +83,8 @@ pub fn startup() {
 /// with Windows, and the Open/Save dialog DLL (a per-build copy).
 fn after_install_or_update() {
     let Ok(me) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) else { return };
+    #[cfg(windows)]
+    rf_win::app_icon::localize_installed_shortcuts(&me, APP_ID);
     if rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES) {
         let _ = rf_win::default_fm::enable(&me.display().to_string(), rf_win::default_fm::CLASSES);
     }
@@ -126,6 +120,8 @@ fn remember_dialogs_turned_off() {
 
 /// Everything rustyfiles changed in Windows goes back (settings in %APPDATA% stay).
 fn before_uninstall() {
+    #[cfg(windows)]
+    if let Ok(me) = std::env::current_exe() { rf_win::app_icon::remove_installed_shortcuts(&me, APP_ID); }
     let classes = rf_win::default_fm::CLASSES;
     if rf_win::default_fm::is_enabled(classes) {
         let _ = rf_win::default_fm::disable(classes);
@@ -307,33 +303,28 @@ fn fake_download() {
     set(State::Ready("9.9.9".into()));
 }
 
-/// The update channel of the settings (About page), as the update checks read it: they run off the UI thread and cannot ask
-/// the settings themselves. Set at start and before every check. Stored as a number: 0 Stable, 1 Canary, 2 Nightly.
-static CHANNEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Importing a legacy configuration cannot opt this fork into upstream/pre-release channels.
+pub fn set_update_channel(_channel: crate::settings::UpdateChannel) {}
 
-pub fn set_update_channel(channel: crate::settings::UpdateChannel) {
-    use crate::settings::UpdateChannel;
-    let n = match channel { UpdateChannel::Stable => 0, UpdateChannel::Canary => 1, UpdateChannel::Nightly => 2 };
-    CHANNEL.store(n, std::sync::atomic::Ordering::Relaxed);
-}
-
-fn update_channel() -> crate::settings::UpdateChannel {
-    use crate::settings::UpdateChannel;
-    match CHANNEL.load(std::sync::atomic::Ordering::Relaxed) {
-        1 => UpdateChannel::Canary,
-        2 => UpdateChannel::Nightly,
-        _ => UpdateChannel::Stable,
-    }
-}
-
-/// The GitHub source with the channel's releases kept and the rest left out. Velopack's source knows only "pre-releases or
-/// not", which cannot tell a beta from a nightly build: without this, a Canary copy would take a nightly build the day one
-/// is published. The feed's assets carry their version, so the channel's rule (`UpdateChannel::accepts`) is applied there.
+/// One stable feed, published by the owner's fork.
 struct ChannelSource {
     inner: GithubSource,
-    /// [`NIGHTLY_REPO`], asked by the Nightly channel only.
-    nightly: Option<GithubSource>,
-    channel: crate::settings::UpdateChannel,
+}
+
+fn stable_version(version: &str) -> Option<(u64, u64, u64)> {
+    let v = version_parts(version)?;
+    (format!("{}.{}.{}", v.0, v.1, v.2) == version).then_some(v)
+}
+
+fn valid_release_asset(asset: &VelopackAsset) -> bool {
+    asset.PackageId == PACK_ID && asset.Type.eq_ignore_ascii_case("Full")
+        && stable_version(&asset.Version).is_some()
+        && asset.FileName == format!("{PACK_ID}-{}-full.nupkg", asset.Version)
+        && asset.Size > 0 && asset.SHA256.len() == 64 && asset.SHA256.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+fn newer_asset(asset: &VelopackAsset, current: &str) -> bool {
+    valid_release_asset(asset) && stable_version(&asset.Version).zip(stable_version(current)).is_some_and(|(a,b)| a > b)
 }
 
 fn is_nightly(version: &str) -> bool {
@@ -364,25 +355,6 @@ fn channel_takes(channel: crate::settings::UpdateChannel, version: &str, own: &s
     channel.effective(own).accepts(version) && !older_nightly(version, own, built)
 }
 
-/// [`channel_takes`] for this copy and the channel as it is now. Asked for a downloaded update too, not only for what the feed offers:
-/// one that was downloaded on Nightly still waited after the user went back to Stable, and the next restart installed it.
-fn takes(version: &str) -> bool {
-    channel_takes(update_channel(), version, env!("CARGO_PKG_VERSION"), env!("RUSTYFILES_BUILT").parse().unwrap_or(0))
-}
-
-/// Whether the folder of downloaded updates holds a test build, by its file names (a start waits for this: no package is opened).
-fn test_build_waits() -> bool {
-    let packages = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("packages")));
-    packages.and_then(|dir| std::fs::read_dir(dir).ok()).is_some_and(|files| {
-        files.flatten().any(|f| f.file_name().to_string_lossy().strip_suffix("-full.nupkg").is_some_and(|n| n.contains("-beta") || n.contains("-nightly")))
-    })
-}
-
-/// The downloaded update that waits for the restart, unless this copy does not take it (any more, see [`takes`]).
-fn waiting_update(um: &UpdateManager) -> Option<VelopackAsset> {
-    um.get_update_pending_restart().filter(|a| takes(&a.Version))
-}
-
 /// The two feeds of the Nightly channel as one. One that cannot be read leaves the other's releases, and only both failing is a
 /// failed check. The difference packages are left out: each is made from the release before it in its OWN repository, so a chain
 /// across the two never fits, and Velopack would download it before it turned to the full package. Pure.
@@ -403,18 +375,19 @@ fn nightly_feed<E: std::fmt::Display>(releases: Result<VelopackAssetFeed, E>, ni
 }
 
 impl UpdateSource for ChannelSource {
-    fn get_release_feed(&self, channel: &str, app: &velopack::bundle::Manifest, staged_user_id: &str) -> Result<VelopackAssetFeed, velopack::Error> {
-        let releases = self.inner.get_release_feed(channel, app, staged_user_id);
-        let mut feed = match &self.nightly {
-            Some(nightly) => nightly_feed(releases, nightly.get_release_feed(channel, app, staged_user_id))?,
-            None => releases?,
-        };
-        feed.Assets.retain(|a| self.channel.accepts(&a.Version) && !older_than_this(&a.Version));
+    fn get_release_feed(&self, _channel: &str, app: &velopack::bundle::Manifest, staged_user_id: &str) -> Result<VelopackAssetFeed, velopack::Error> {
+        if app.id != PACK_ID { return Err(velopack::Error::Other("Unexpected installed application identity".into())); }
+        let mut feed = self.inner.get_release_feed(RELEASE_CHANNEL, app, staged_user_id)?;
+        let was_empty = feed.Assets.is_empty();
+        feed.Assets.retain(valid_release_asset);
+        if !was_empty && feed.Assets.is_empty() {
+            return Err(velopack::Error::Other("The BD Explorer release feed has no valid SHA-256 full packages".into()));
+        }
         Ok(feed)
     }
     fn download_release_entry(&self, asset: &VelopackAsset, local_file: &Path, progress_sender: Option<std::sync::mpsc::Sender<i16>>) -> Result<(), velopack::Error> {
-        let from = self.nightly.as_ref().filter(|_| is_nightly(&asset.Version)).unwrap_or(&self.inner);
-        from.download_release_entry(asset, local_file, progress_sender)
+        if !valid_release_asset(asset) { return Err(velopack::Error::Other("Invalid BD Explorer update asset".into())); }
+        self.inner.download_release_entry(asset, local_file, progress_sender)
     }
 }
 
@@ -423,16 +396,46 @@ pub fn is_beta(version: &str) -> bool {
     version.split('+').next().unwrap_or("").contains('-')
 }
 
+fn install_packages_dir() -> Option<PathBuf> {
+    if rf_win::package::is_packaged() { return None; }
+    let exe = std::env::current_exe().ok()?;
+    if !exe.file_name()?.eq_ignore_ascii_case("bd-explorer-rf.exe") { return None; }
+    let current = exe.parent()?;
+    if !current.file_name()?.eq_ignore_ascii_case("current") { return None; }
+    let root = current.parent()?;
+    (root.join("Update.exe").is_file() && !root.join(".portable").exists()).then(|| root.join("packages"))
+}
+
 fn manager() -> Option<UpdateManager> {
-    // shortcut: keep this fork offline until its own release policy and artifacts are configured.
-    const FORK_UPDATES_ENABLED: bool = false;
-    if !FORK_UPDATES_ENABLED { return None; }
-    // a beta or nightly copy follows at least its own channel (`UpdateChannel::effective`); pre-releases are asked for
-    // whenever the channel is not Stable, and the feed is then narrowed to the channel's own releases
-    let channel = update_channel().effective(env!("CARGO_PKG_VERSION"));
-    let prereleases = channel != crate::settings::UpdateChannel::Stable;
-    let nightly = (channel == crate::settings::UpdateChannel::Nightly).then(|| GithubSource::new(NIGHTLY_REPO, None, true));
-    UpdateManager::new(ChannelSource { inner: GithubSource::new(REPO, None, prereleases), nightly, channel }, None, None).ok()
+    install_packages_dir()?;
+    let manager = UpdateManager::new(ChannelSource { inner: GithubSource::new(REPO, None, false) }, None, None).ok()?;
+    (manager.get_app_id() == PACK_ID && !manager.get_is_portable()).then_some(manager)
+}
+
+fn package_path(asset: &VelopackAsset) -> Option<PathBuf> {
+    if !valid_release_asset(asset) { return None; }
+    Some(install_packages_dir()?.join(&asset.FileName))
+}
+
+/// Velopack verifies a newly downloaded full package. It skips an existing final file, so
+/// verify that file against the own-fork feed again before it can be used, including after restart.
+fn verify_package(path: &Path, asset: &VelopackAsset) -> anyhow::Result<()> {
+    anyhow::ensure!(valid_release_asset(asset), "Invalid BD Explorer update asset");
+    let metadata = std::fs::symlink_metadata(path)?;
+    anyhow::ensure!(metadata.file_type().is_file() && metadata.len() == asset.Size, "Update package size or file type is invalid");
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 { break; }
+        hash.update(&buffer[..n]);
+    }
+    anyhow::ensure!(format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&asset.SHA256), "Update package SHA-256 is invalid");
+    let manifest = velopack::bundle::load_bundle_from_file(path)?.read_manifest()?;
+    anyhow::ensure!(manifest.id == PACK_ID && manifest.version.to_string() == asset.Version
+        && manifest.main_exe.eq_ignore_ascii_case("bd-explorer-rf.exe"), "Update package application identity or version is invalid");
+    Ok(())
 }
 
 /// This build's version (Velopack's when installed, else the crate's). Read once.
@@ -493,14 +496,16 @@ fn within<T: Send + 'static>(timeout: std::time::Duration, f: impl FnOnce() -> T
 /// update. I don't want to update anything, until I do it myself."): the About page's "Check for updates" button downloaded what it
 /// found whatever "Download updates automatically" said. With that switch off a check now only looks. Blocking: call off the UI
 /// thread.
+static UPDATE_OPERATION: Mutex<()> = Mutex::new(());
+
 pub fn check(download: bool) {
-    check_with(download, false)
+    if let Ok(_operation) = UPDATE_OPERATION.try_lock() { check_with(download, false); }
 }
 
 /// [`check`] from the background checks: an update that waits for the restart stays shown as ready while the feed is asked (the
 /// status bar's restart button does not blink away every two hours).
 pub fn check_quietly(download: bool) {
-    check_with(download, true)
+    if let Ok(_operation) = UPDATE_OPERATION.try_lock() { check_with(download, true); }
 }
 
 /// Whether the feed's newest version `target` is newer than the update `waiting` for the restart, using SemVer precedence.
@@ -599,21 +604,6 @@ fn check_with(download: bool, quiet: bool) {
     if std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some() {
         return fake_check(download);
     }
-    // the Store edition is the Store's to update (its policy: no updates of its own): asked whether the Store has one
-    if rf_win::package::is_packaged() {
-        if !quiet {
-            set(State::Checking);
-        }
-        match rf_win::package::store_update_available() {
-            Ok(true) => set(State::StoreUpdate),
-            Ok(false) => set(State::Store),
-            Err(e) => {
-                log::info!("store edition: the Store could not be asked for an update: {e}");
-                set(State::Store);
-            }
-        }
-        return;
-    }
     let Some(um) = manager() else {
         set(State::NotInstalled);
         return;
@@ -622,7 +612,10 @@ fn check_with(download: bool, quiet: bool) {
     // taking it now makes the one restart land on the newest version (the user, 2026-12-08: a copy found an update and could not look
     // again, and one several releases behind should come up to the newest in one update). Without anything newer, or when the feed
     // cannot be reached, the waiting update stays as it was.
-    let waiting = waiting_update(&um);
+    // Only an already verified package from this process may be kept pending.
+    let waiting = PENDING.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
+        .map(|i| i.TargetFullRelease.clone())
+        .filter(|a| newer_asset(a, &um.get_current_version_as_string()));
     let keep_waiting = |why: &str| match &waiting {
         Some(ready) => {
             log::info!("update: {why}; {} still waits for the restart", ready.Version);
@@ -647,31 +640,39 @@ fn check_with(download: bool, quiet: bool) {
     let asking = um.clone();
     match within(CHECK_TIMEOUT, move || asking.check_for_updates()) {
         Some(Ok(UpdateCheck::UpdateAvailable(info)))
-            if waiting.as_ref().is_some_and(|ready| !newer_than_waiting(&info.TargetFullRelease.Version, &ready.Version)) =>
+            if waiting.as_ref().is_some_and(|ready| info.TargetFullRelease.Version == ready.Version && info.TargetFullRelease.SHA256.eq_ignore_ascii_case(&ready.SHA256)) =>
         {
             keep_waiting("nothing newer in the feed");
         }
         Some(Ok(UpdateCheck::UpdateAvailable(mut info))) => {
             *RATE_LIMITED_AT.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            let deltas: Vec<u64> = info.DeltasToTarget.iter().map(|a| a.Size).collect();
-            if !deltas.is_empty() && !deltas_are_the_smaller_download(&deltas, info.TargetFullRelease.Size) {
-                log::info!("update: {} deltas ({:?} bytes) against a full package of {} bytes: taking the full one", deltas.len(), deltas, info.TargetFullRelease.Size);
-                info.DeltasToTarget.clear();
-                info.BaseRelease = None;
+            if !newer_asset(&info.TargetFullRelease, &um.get_current_version_as_string()) {
+                set(State::Failed("The release feed does not offer a newer BD Explorer package".into()));
+                return;
             }
+            // The fork publishes full packages only. No upstream, delta or pre-release fallback.
+            info.DeltasToTarget.clear();
+            info.BaseRelease = None;
             if !download {
                 let v = info.TargetFullRelease.Version.clone();
-                *AVAILABLE.lock().unwrap_or_else(|p| p.into_inner()) = Some(*info);
-                set(State::Available(v));
+                let already_verified = package_path(&info.TargetFullRelease).is_some_and(|p| verify_package(&p, &info.TargetFullRelease).is_ok());
+                if already_verified {
+                    *PENDING.lock().unwrap_or_else(|p| p.into_inner()) = Some(*info);
+                    set(State::Ready(v));
+                } else {
+                    *AVAILABLE.lock().unwrap_or_else(|p| p.into_inner()) = Some(*info);
+                    set(State::Available(v));
+                }
                 return;
             }
             fetch(&um, *info);
         }
         Some(Ok(_)) => {
             *RATE_LIMITED_AT.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            if !keep_waiting("up to date") {
-                set(State::UpToDate)
-            }
+            // A successful feed check no longer offers the previously downloaded release.
+            *PENDING.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            *AVAILABLE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            set(State::UpToDate)
         }
         Some(Err(e)) => {
             if is_rate_limit(&e.to_string()) {
@@ -692,13 +693,14 @@ fn check_with(download: bool, quiet: bool) {
 /// Downloads the update a check found and left (`State::Available`), or looks again and downloads when there is none kept.
 /// Blocking: call off the UI thread.
 pub fn download_available() {
+    let Ok(_operation) = UPDATE_OPERATION.try_lock() else { return };
     if std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some() {
         return fake_download();
     }
     let kept = AVAILABLE.lock().unwrap_or_else(|p| p.into_inner()).take();
     match (kept, manager()) {
         (Some(info), Some(um)) => fetch(&um, info),
-        _ => check(true),
+        _ => check_with(true, false),
     }
 }
 
@@ -714,7 +716,21 @@ fn progress_state(version: &str, pct: i16) -> State {
 
 /// Downloads `info` and makes it the update applied at the next start.
 fn fetch(um: &UpdateManager, info: UpdateInfo) {
-    let v = info.TargetFullRelease.Version.clone();
+    let asset = &info.TargetFullRelease;
+    if !newer_asset(asset, &um.get_current_version_as_string()) {
+        set(State::Failed("Invalid or non-newer update package".into()));
+        return;
+    }
+    let Some(path) = package_path(asset) else { set(State::NotInstalled); return };
+    let v = asset.Version.clone();
+    // A stale or corrupt expected cache file would make Velopack skip the download. Remove only
+    // that verified filename in our own packages directory, never a directory or symlink.
+    if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+        if !metadata.file_type().is_file() || (verify_package(&path, asset).is_err() && std::fs::remove_file(&path).is_err()) {
+            set(State::Failed("Cannot replace the invalid cached update package".into()));
+            return;
+        }
+    }
     set(State::Downloading(v.clone(), 0));
     // Velopack reports 0–100 on a channel; mirror it into the state while it downloads
     let (tx, rx) = std::sync::mpsc::channel::<i16>();
@@ -726,7 +742,7 @@ fn fetch(um: &UpdateManager, info: UpdateInfo) {
     });
     let result = um.download_updates(&info, Some(tx));
     let _ = progress.join();
-    match result {
+    match result.map_err(|e| anyhow::anyhow!(e.to_string())).and_then(|()| verify_package(&path, &info.TargetFullRelease)) {
         Ok(()) => {
             *PENDING.lock().unwrap() = Some(info);
             // Ready first: the importance lookup is a network call of its own, and while it ran
@@ -739,20 +755,22 @@ fn fetch(um: &UpdateManager, info: UpdateInfo) {
     }
 }
 
-/// Manual releases do not run background update checks. The explicit fake update
-/// environment is retained for developer UI tests, without any downloaded package.
+/// Like Crew, look for a release periodically; never download or install without a user action.
 pub fn spawn_checks(cx: &mut gpui::App, changed: impl Fn(&mut gpui::App) + 'static) {
-    if std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_none() {
-        return;
-    }
+    let fake = std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some();
+    if !fake && (std::env::var_os("BD_EXPLORER_RF_CONFIG_DIR").is_some() || install_packages_dir().is_none()) { return; }
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(Duration::from_secs(2)).await;
-        let run = cx.background_executor().spawn(async { fake_check(true) });
-        redraw_while_busy(cx).await;
-        run.await;
-        cx.update(|cx| changed(cx));
-    })
-    .detach();
+        let mut wait = Duration::from_secs(if fake { 2 } else { 30 });
+        loop {
+            cx.background_executor().timer(wait).await;
+            let run = cx.background_executor().spawn(async move { check_quietly(false) });
+            redraw_while_busy(cx).await;
+            run.await;
+            cx.update(|cx| changed(cx));
+            if fake { break; }
+            wait = Duration::from_secs(3600);
+        }
+    }).detach();
 }
 
 /// Redraws the windows a few times a second while a check or download runs (progress on About).
@@ -765,62 +783,80 @@ pub async fn redraw_while_busy(cx: &mut gpui::AsyncApp) {
     cx.update(|cx| cx.refresh_windows());
 }
 
-/// [`restart_to_update`] as the interface asks for it: every window's open tabs are written first. The restart ends this process
-/// with `exit`, which closes no window, and a session is otherwise saved only when its window closes: after "Restart and update"
-/// the window came back without the folders that were open (issue 3684). Deferred, so that the window whose button was pressed is
-/// not asked for its session while it handles the click.
-pub fn restart_to_update_saving(cx: &mut gpui::App) {
-    set_update_channel(cx.global::<crate::settings::Settings>().beta_updates);
-    cx.defer(|cx| {
-        crate::workspace::save_all_sessions(cx);
-        // (the session is one window's tabs; this is all of them, issue 5132)
-        crate::restart_windows::remember(cx);
-        std::thread::spawn(|| {
-            restart_to_update();
-            // (it only comes back here when there was no restart)
-            crate::restart_windows::forget();
-        });
-    });
+/// Do not interrupt file operations or mounted cloud-drive writes to install an update.
+fn restart_block_reason(cx: &gpui::App) -> Option<&'static str> {
+    let running = cx.try_global::<crate::status_center::OpsGlobal>().map_or(0, |g| g.0.read(cx).running()) + crate::quick_search::launching();
+    if running != 0 { return Some(crate::t!("Güncellemeden önce dosya işlemlerinin bitmesini bekleyin.")); }
+    if crate::hyperdrive::mount::has_active_drives() { return Some(crate::t!("Önce hyperdrive sürücülerini ayırın.")); }
+    None
 }
 
-/// Restarts into the downloaded update. DirectLook is asked to quit first (its exe is replaced). From the interface, call
-/// [`restart_to_update_saving`].
-pub fn restart_to_update() {
-    // (inside a package the new version would land in the package's private folder: see `applies_update_at_start`)
-    if let Some(package) = rf_win::package::full_name() {
-        log::warn!("update: not applied, this process runs inside the package {package}");
-        return;
+fn update_notice(cx: &mut gpui::App, reason: String) {
+    if let Some(w) = crate::workspace::main_windows(cx).into_iter().next() {
+        let _ = w.update(cx, |_, window, cx| crate::prompt::notice(crate::t!("Güncellemeler"), reason, window, cx));
     }
-    let Some(um) = manager() else { return };
-    // (the channel may have been changed since the download)
-    let pending = PENDING.lock().unwrap().clone().filter(|info| takes(&info.TargetFullRelease.Version));
-    let Some(asset) = pending.map(|info| info.TargetFullRelease).or_else(|| waiting_update(&um)) else {
-        log::info!("update: nothing that waits is for this channel");
-        set(State::Idle);
-        return;
-    };
-    rf_win::single_instance::send_to(&crate::look::ipc::app_name(), &crate::look::ipc::Msg::Quit.encode());
-    std::thread::sleep(Duration::from_millis(300));
-    // the dock is its own process and holds the exe open too; the new version's start brings it back
-    crate::dock::control::stop_for_update();
-    // our window with the installer's logo while Velopack applies the update silently (its own
-    // box is a plain progress dialog); Velopack's box when that window couldn't start
-    let splash = crate::update_splash::launch();
-    match um.wait_exit_then_apply_updates(&asset, splash.is_some(), true, Vec::<String>::new()) {
-        Ok(()) => {
-            // a launch in the next moments must not be forwarded to a process that ends now (see rf_win::handover)
-            rf_win::handover::GATE.leave_now();
-            // (Velopack waits for this process: one that hangs while it ends would hold the update back)
-            crate::end_after_pdf(0);
-            std::process::exit(0)
+    cx.refresh_windows();
+}
+
+fn prepare_restart() -> anyhow::Result<(UpdateManager, VelopackAsset)> {
+    let _operation = UPDATE_OPERATION.try_lock().map_err(|_| anyhow::anyhow!("Update operation is already running"))?;
+    let um = manager().ok_or_else(|| anyhow::anyhow!("BD Explorer is not installed"))?;
+    // Never trust a local pending package solely because it is in the packages directory.
+    let asset = PENDING.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|i| i.TargetFullRelease.clone())
+        .filter(|a| newer_asset(a, &um.get_current_version_as_string())).ok_or_else(|| anyhow::anyhow!("No verified update is waiting"))?;
+    let path = package_path(&asset).ok_or_else(|| anyhow::anyhow!("Invalid update package location"))?;
+    verify_package(&path, &asset)?;
+    Ok((um, asset))
+}
+
+/// Explicit update restart. Verify on a worker, then recheck all running operations on the UI thread
+/// before scheduling Velopack. A successful schedule uses the ordinary session/settings/index shutdown.
+pub fn restart_to_update_saving(cx: &mut gpui::App) {
+    cx.defer(|cx| {
+        if let Some(reason) = restart_block_reason(cx) {
+            update_notice(cx, reason.into());
+            return;
         }
-        Err(e) => {
-            if let Some(mut s) = splash {
-                let _ = s.kill();
-            }
-            set(State::Failed(e.to_string()));
-        }
-    }
+        cx.spawn(async move |cx| {
+            let prepared = cx.background_executor().spawn(async { prepare_restart() }).await;
+            cx.update(|cx| {
+                let (um, asset) = match prepared {
+                    Ok(p) => p,
+                    Err(e) => { let reason = e.to_string(); set(State::Failed(reason.clone())); update_notice(cx, reason); return; }
+                };
+                if let Some(reason) = restart_block_reason(cx) { update_notice(cx, reason.into()); return; }
+                let Ok(_operation) = UPDATE_OPERATION.try_lock() else {
+                    update_notice(cx, crate::t!("Denetleniyor…").into());
+                    return;
+                };
+                // An automatic check might have replaced the pending entry while preparation was running.
+                let still_selected = PENDING.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|i| {
+                    let a = &i.TargetFullRelease;
+                    a.FileName == asset.FileName && a.Version == asset.Version && a.Size == asset.Size && a.SHA256.eq_ignore_ascii_case(&asset.SHA256)
+                });
+                if !still_selected || !matches!(state(), State::Ready(_)) { update_notice(cx, crate::t!("Güncellemeleri denetle").into()); return; }
+                crate::workspace::save_all_sessions(cx);
+                crate::restart_windows::remember(cx);
+                let splash = crate::update_splash::launch();
+                match um.wait_exit_then_apply_updates(&asset, splash.is_some(), true, Vec::<String>::new()) {
+                    Ok(()) => {
+                        rf_win::handover::GATE.leave_now();
+                        // Only stop companion processes once the verified updater was successfully scheduled.
+                        rf_win::single_instance::send_to(&crate::look::ipc::app_name(), &crate::look::ipc::Msg::Quit.encode());
+                        crate::dock::control::stop_for_update();
+                        crate::save_and_quit(cx);
+                    }
+                    Err(e) => {
+                        if let Some(mut s) = splash { let _ = s.kill(); }
+                        crate::restart_windows::forget();
+                        let reason = e.to_string();
+                        set(State::Failed(reason.clone()));
+                        update_notice(cx, reason);
+                    }
+                }
+            });
+        }).detach();
+    });
 }
 
 /// The one-time "star it on GitHub" strip: after a week and 30 starts, until answered.
@@ -997,31 +1033,97 @@ mod tests {
     #[test]
     fn every_restart_button_saves_the_open_tabs_first() {
         let settings = include_str!("settings_view.rs");
-        assert!(!settings.contains("restart_to_update_saving(cx)"), "manual-update settings has no restart action");
         assert!(settings.contains(r#"button("upd-web""#));
         assert!(settings.contains("open_url(RELEASES_URL)"));
+        assert!(settings.contains(r#"button("upd-download""#));
+        assert!(settings.contains(r#"button("upd-restart""#));
         for (name, src) in [
             ("settings_view.rs", settings),
             ("status_center.rs", include_str!("status_center.rs")),
             ("workspace.rs", include_str!("workspace.rs")),
         ] {
             assert!(!src.contains("spawn(crate::installer::restart_to_update)"), "{name} restarts without saving the session");
-            if name != "settings_view.rs" {
-                assert!(src.contains("restart_to_update_saving(cx)"), "{name}");
-            }
+            assert!(src.contains("restart_to_update_saving(cx)"), "{name}");
         }
     }
 
+    fn sample_asset() -> super::VelopackAsset {
+        super::VelopackAsset { PackageId: super::PACK_ID.into(), Version: "1.3.7".into(),
+            FileName: "bd-explorer-rf-1.3.7-full.nupkg".into(), Type: "Full".into(),
+            Size: 1, SHA256: "a".repeat(64), ..Default::default() }
+    }
+
     #[test]
-    fn manual_release_edition_cannot_apply_an_old_download() {
-        assert!(super::manager().is_none());
+    fn only_newer_stable_full_packages_of_this_fork_with_sha256_are_accepted() {
+        use super::{valid_release_asset, newer_asset};
+        let asset = sample_asset();
+        assert!(valid_release_asset(&asset));
+        assert!(newer_asset(&asset, "1.3.6"));
+        assert!(!newer_asset(&asset, "1.3.7"));
+        assert!(!newer_asset(&asset, "2.0.0"));
+        for bad in [
+            super::VelopackAsset { PackageId: "rustyfiles".into(), ..asset.clone() },
+            super::VelopackAsset { FileName: "../bd-explorer-rf-1.3.7-full.nupkg".into(), ..asset.clone() },
+            super::VelopackAsset { FileName: "rustyfiles-1.3.7-full.nupkg".into(), ..asset.clone() },
+            super::VelopackAsset { SHA256: "".into(), ..asset.clone() },
+            super::VelopackAsset { SHA256: "z".repeat(64), ..asset.clone() },
+            super::VelopackAsset { Size: 0, ..asset.clone() },
+            super::VelopackAsset { Type: "Delta".into(), ..asset.clone() },
+            super::VelopackAsset { Version: "1.3.7-beta.1".into(), FileName: "bd-explorer-rf-1.3.7-beta.1-full.nupkg".into(), ..asset.clone() },
+            super::VelopackAsset { Version: "1.3.7.4".into(), FileName: "bd-explorer-rf-1.3.7.4-full.nupkg".into(), ..asset.clone() },
+        ] { assert!(!valid_release_asset(&bad), "{bad:?}"); }
+    }
+
+    #[test]
+    fn cached_update_requires_the_feed_hash_and_the_same_manifest() {
+        use std::io::Write as _;
+        use sha2::{Digest, Sha256};
+        let dir = std::env::temp_dir().join(format!("bd-explorer-rf-verified-package-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut asset = sample_asset();
+        let path = dir.join(&asset.FileName);
+        let zip_package = |id: &str, version: &str| {
+            let mut zip = rf_archive::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            zip.start_file("bd-explorer-rf.nuspec", rf_archive::SimpleFileOptions::default()).unwrap();
+            write!(zip, "<package><metadata><id>{id}</id><version>{version}</version><mainExe>bd-explorer-rf.exe</mainExe></metadata></package>").unwrap();
+            zip.finish().unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            (bytes.len() as u64, format!("{:x}", Sha256::digest(bytes)))
+        };
+        (asset.Size, asset.SHA256) = zip_package(super::PACK_ID, "1.3.7");
+        assert!(super::verify_package(&path, &asset).is_ok());
+        // Correct file size alone is not enough; an altered cache must not be applied.
+        let good_hash = asset.SHA256.clone();
+        asset.SHA256 = "0".repeat(64);
+        assert!(super::verify_package(&path, &asset).is_err());
+        asset.SHA256 = good_hash;
+        (asset.Size, asset.SHA256) = zip_package("rustyfiles", "1.3.7");
+        assert!(super::verify_package(&path, &asset).is_err(), "wrong app even with a matching hash");
+        (asset.Size, asset.SHA256) = zip_package(super::PACK_ID, "1.3.8");
+        assert!(super::verify_package(&path, &asset).is_err(), "wrong version even with a matching hash");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn background_checks_never_download_or_auto_apply() {
+        assert!(super::manager().is_none(), "test binary is not an installed BD Explorer");
+        assert_eq!(super::REPO, "https://github.com/badung2/rustyfiles");
         let source = include_str!("installer.rs");
         assert!(source.contains(".set_auto_apply_on_startup(false)"));
         let start = source.find("pub fn spawn_checks(").unwrap();
         let body = &source[start..start + source[start..].find("\n}").unwrap()];
-        assert!(body.contains("RUSTYFILES_FAKE_UPDATE"));
-        assert!(body.contains("fake_check(true)"));
-        assert!(!body.contains("check_quietly("));
+        assert!(body.contains("check_quietly(false)"));
+        assert!(!body.contains("check_quietly(true)"));
+        assert!(!body.contains("download_available()"));
+        let prepare = source.find("fn prepare_restart() ->").unwrap();
+        let prepare = &source[prepare..prepare + source[prepare..].find("\n}").unwrap()];
+        assert!(prepare.contains("verify_package(&path, &asset)"));
+        assert!(!prepare.contains("get_update_pending_restart"));
+        let restart = source.find("pub fn restart_to_update_saving(").unwrap();
+        let rest = &source[restart..restart + source[restart..].find("\n}").unwrap()];
+        assert_eq!(rest.matches("restart_block_reason(cx)").count(), 2, "recheck running jobs after verification");
+        assert!(rest.contains("crate::save_and_quit(cx)"));
+        assert!(!rest.contains("std::process::exit"));
     }
 
     use super::{DAY_MS, RATE_LIMIT_WAIT, State, progress_state, build_stamp, donate_answered, donate_due, is_beta, is_rate_limit, rate_limit_left, star_due, newer_than_waiting, asks_at_first_start, ticks_dialogs, window_counts_as_a_start, within};
@@ -1108,7 +1210,7 @@ mod tests {
             .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
             .build()
             .into();
-        let body = agent.get("https://api.github.com/repos/gelenmedya/rustyfiles/releases?per_page=1").call().unwrap().body_mut().read_to_string().unwrap();
+        let body = agent.get("https://api.github.com/repos/badung2/rustyfiles/releases?per_page=1").call().unwrap().body_mut().read_to_string().unwrap();
         println!("{} bytes", body.len());
         assert!(body.contains("releases.win.json"));
     }

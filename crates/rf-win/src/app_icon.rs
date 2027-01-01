@@ -22,9 +22,95 @@ pub fn explorer_icon_path() -> Option<String> {
 /// The name Velopack gives the shortcuts (the package title).
 const LINKS: &[&str] = &["BD Explorer.lnk", "BD 탐색기.lnk", "BD Explorer (RF).lnk", "BD 탐색기 (RF).lnk", "BD Explorer (RF Portable).lnk", "BD 탐색기 (RF Portable).lnk"];
 
+/// The installer's Start menu and Desktop, respecting redirected known folders.
+fn installed_shortcut_dirs() -> Vec<PathBuf> {
+    use windows::Win32::UI::Shell::FOLDERID_Programs;
+    let programs = crate::desktop::items::known_folder(&FOLDERID_Programs).or_else(|| {
+        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"Microsoft\Windows\Start Menu\Programs"))
+    });
+    programs.into_iter().chain(crate::desktop::items::user_desktop_dir()).collect()
+}
+
+fn same_target(a: &Path, b: &Path) -> bool {
+    if a.as_os_str().eq_ignore_ascii_case(b) { return true; }
+    std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok())
+        .is_some_and(|(a, b)| a.as_os_str().eq_ignore_ascii_case(&b))
+}
+
+/// Only a Velopack installation, not a source build, portable folder or Store copy.
+fn installed_targets(exe: &Path) -> Option<[PathBuf; 2]> {
+    if !exe.file_name()?.eq_ignore_ascii_case("bd-explorer-rf.exe") { return None; }
+    let current = exe.parent()?;
+    if !current.file_name()?.eq_ignore_ascii_case("current") { return None; }
+    let root = current.parent()?;
+    if !root.join("Update.exe").is_file() || root.join(".portable").exists() { return None; }
+    Some([exe.to_path_buf(), root.join("bd-explorer-rf.exe")])
+}
+
+fn owned_installed_link(path: &Path, targets: &[PathBuf], app_id: &str) -> Option<(shortcut::ShortcutInfo, shortcut::Details)> {
+    if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() { return None; }
+    if shortcut::app_user_model_id(path).as_deref() != Some(app_id) { return None; }
+    let link = shortcut::resolve(path).ok()?;
+    if !link.args.is_empty() || !targets.iter().any(|t| same_target(t, &link.target)) { return None; }
+    Some((link, shortcut::details(path).ok()?))
+}
+
+/// A repair install can create the English shortcut again. Keep the localized one, but never
+/// remove an old link with a different target, arguments, workdir, hotkey or elevation setting.
+fn redundant_link(old: &(shortcut::ShortcutInfo, shortcut::Details), new: &(shortcut::ShortcutInfo, shortcut::Details), targets: &[PathBuf]) -> bool {
+    let (a, da) = old;
+    let (b, db) = new;
+    let default_icon = da.icon.is_empty() || da.icon_index == 0 && (targets.iter().any(|t| same_target(Path::new(&da.icon), t))
+        || explorer_icon_path().is_some_and(|i| same_target(Path::new(&da.icon), Path::new(&i))));
+    let standard_comment = da.comment.is_empty() || matches!(da.comment.as_str(), "BD Explorer" | "BD 탐색기");
+    same_target(&a.target, &b.target) && a.args == b.args && same_target(&a.working_dir, &b.working_dir)
+        && da.show == db.show && da.hotkey == db.hotkey && da.run_as_admin == db.run_as_admin
+        && ((da.icon.as_str(), da.icon_index) == (db.icon.as_str(), db.icon_index) || default_icon)
+        && (da.comment == db.comment || standard_comment)
+}
+
+fn localize_in(dir: &Path, targets: &[PathBuf], app_id: &str, name: &str) -> bool {
+    let (wanted, old_name) = if name == "BD 탐색기" { ("BD 탐색기.lnk", "BD Explorer.lnk") } else { ("BD Explorer.lnk", "BD 탐색기.lnk") };
+    let (old, new) = (dir.join(old_name), dir.join(wanted));
+    let Some(old_info) = owned_installed_link(&old, targets, app_id) else { return false };
+    if !new.exists() {
+        // Unlike std::fs::rename on Windows, this never replaces a competing shortcut.
+        return crate::fileops::rename_no_replace(&old, &new).is_ok();
+    }
+    let Some(new_info) = owned_installed_link(&new, targets, app_id) else { return false };
+    if !redundant_link(&old_info, &new_info, targets) { return false; }
+    std::fs::remove_file(&old).is_ok()
+}
+
+/// Rename only the installed app's default links in these two folders. The original .lnk (including
+/// its AppUserModelID, target and metadata) is moved unchanged. Existing taskbar pins stay untouched.
+pub fn localize_installed_shortcuts(exe: &Path, app_id: &str) -> usize {
+    let Some(targets) = installed_targets(exe) else { return 0 };
+    let name = crate::encoding::product_display_name();
+    installed_shortcut_dirs().iter().filter(|d| localize_in(d, &targets, app_id, name)).count()
+}
+
+/// Uninstall either language's default link, only while it still belongs to this exact installation.
+pub fn remove_installed_shortcuts(exe: &Path, app_id: &str) {
+    let Some(targets) = installed_targets(exe) else { return };
+    for dir in installed_shortcut_dirs() { remove_installed_links_in(&dir, &targets, app_id); }
+}
+
+fn remove_installed_links_in(dir: &Path, targets: &[PathBuf], app_id: &str) {
+    for name in ["BD Explorer.lnk", "BD 탐색기.lnk"] {
+        let link = dir.join(name);
+        if owned_installed_link(&link, targets, app_id).is_some() {
+            let _ = std::fs::remove_file(link);
+        }
+    }
+}
+
 /// The places rustyfiles' shortcuts are kept in: the Start menu's programs, the desktop, the taskbar's pins.
 pub fn candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
+    for dir in installed_shortcut_dirs() {
+        for &link in LINKS { out.push(dir.join(link)); }
+    }
     if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
         let programs = appdata.join(r"Microsoft\Windows\Start Menu\Programs");
         let pins = appdata.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
@@ -34,9 +120,8 @@ pub fn candidates() -> Vec<PathBuf> {
             out.push(pins.join(link));
         }
     }
-    if let Some(desktop) = crate::desktop::items::user_desktop_dir() {
-        for &link in LINKS { out.push(desktop.join(link)); }
-    }
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -175,6 +260,60 @@ pub fn apply_to_windows(wanted: Option<&str>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_links_follow_ui_language_without_changing_metadata_or_another_app() {
+        const ID: &str = "velopack.bd-explorer-rf";
+        let dir = std::env::temp_dir().join(format!("bd-explorer-rf-shortcut-name-{}", std::process::id()));
+        let current = dir.join("current");
+        std::fs::create_dir_all(&current).unwrap();
+        let exe = current.join("bd-explorer-rf.exe");
+        let stub = dir.join("bd-explorer-rf.exe");
+        let other = dir.join("other.exe");
+        for path in [&exe, &stub, &other, &dir.join("Update.exe")] { std::fs::write(path, b"fixture").unwrap(); }
+        let targets = installed_targets(&exe).unwrap();
+        let en = dir.join("BD Explorer.lnk");
+        let ko = dir.join("BD 탐색기.lnk");
+        let create = |lnk: &Path, target: &Path, app_id: &str| crate::taskbar_pin::write_link(lnk, target, app_id).unwrap();
+        // Fresh install: physically rename; retain the entire original shortcut, including icon, AUMID and workdir.
+        create(&en, &stub, ID);
+        let bytes = std::fs::read(&en).unwrap();
+        assert!(localize_in(&dir, &targets, ID, "BD 탐색기"));
+        assert!(!en.exists());
+        assert_eq!(std::fs::read(&ko).unwrap(), bytes);
+        assert!(!localize_in(&dir, &targets, ID, "BD 탐색기"));
+        // Repair with duplicate same target, same identity and ordinary arguments: keep the existing localized link.
+        create(&en, &stub, ID);
+        assert!(localize_in(&dir, &targets, ID, "BD 탐색기"));
+        assert_eq!(std::fs::read(&ko).unwrap(), bytes);
+        assert!(!en.exists());
+        // Language changed back to English.
+        assert!(localize_in(&dir, &targets, ID, "BD Explorer"));
+        assert_eq!(std::fs::read(&en).unwrap(), bytes);
+        // Name collision with another program: never overwrite or delete its link, even if it carries the same ID.
+        create(&ko, &other, ID);
+        let other_bytes = std::fs::read(&ko).unwrap();
+        assert!(!localize_in(&dir, &targets, ID, "BD 탐색기"));
+        assert_eq!(std::fs::read(&en).unwrap(), bytes);
+        remove_installed_links_in(&dir, &targets, ID);
+        assert!(!en.exists());
+        assert_eq!(std::fs::read(&ko).unwrap(), other_bytes);
+        // Right executable but a different identity, or a user's custom arguments, is not an installer-owned link.
+        create(&en, &exe, "Other.App");
+        assert!(!localize_in(&dir, &targets, ID, "BD 탐색기"));
+        std::fs::remove_file(&ko).unwrap();
+        create(&ko, &exe, ID);
+        let mut custom = shortcut::details(&ko).unwrap();
+        custom.args = r"C:\Users".into();
+        shortcut::save(&ko, &custom).unwrap();
+        remove_installed_links_in(&dir, &targets, ID);
+        assert!(en.is_file() && ko.is_file());
+        // Portable copies and loose executables do not participate in installer shortcut migration.
+        std::fs::write(dir.join(".portable"), b"").unwrap();
+        assert!(installed_targets(&exe).is_none());
+        assert!(installed_targets(&stub).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn only_our_own_shortcuts_get_the_icon_and_the_default_clears_it() {

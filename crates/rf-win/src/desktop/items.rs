@@ -44,7 +44,7 @@ pub fn profile_dir() -> Option<PathBuf> {
     crate::known::KnownFolder::Profile.path()
 }
 
-fn known_folder(id: &GUID) -> Option<PathBuf> {
+pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
     let id = *id;
     crate::sta::call(super::SHELL_LIMIT, move || unsafe {
         let p = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None).ok()?;

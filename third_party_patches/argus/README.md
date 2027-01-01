@@ -21,5 +21,8 @@ and exact corresponding modified source travel with it.
 The app checks the digest compiled into the binary, not a user path or the
 installed manifest. A build without that digest, or without the bundle, shows
 an unavailable message instead of launching any external executable. Argus
-starts only when the user opens its task-manager tab. macOS/Linux do not show
-the option.
+starts only when the user opens the Task Manager sidebar item. One app-owned
+guest is reused across windows and tab activation. Its child panel is parked
+while a file tab is active or its host window closes; the guest stops when BD
+Explorer actually exits. Embedded native top-level fade is disabled while
+standalone Argus retains its own motion. macOS/Linux do not show the option.

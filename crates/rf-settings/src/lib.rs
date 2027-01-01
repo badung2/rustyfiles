@@ -211,8 +211,8 @@ impl LayoutDirection {
 #[serde(rename_all = "lowercase")]
 pub enum DatePref {
     /// "5 dakika önce" for recent items.
-    #[default]
     Application,
+    #[default]
     System,
     Universal,
 }
@@ -1578,6 +1578,8 @@ pub struct Settings {
 
     // ---- General
     pub date_format: DatePref,
+    /// The one-time adoption of the Windows date format as BD Explorer's default has been made.
+    pub date_format_default_migrated: bool,
     pub startup: StartupPref,
     pub startup_pages: Vec<String>,
     /// Switch to tabs opened with Ctrl+click / middle click / "Open in new tab".
@@ -2068,6 +2070,8 @@ pub struct Settings {
     pub calculate_folder_sizes: bool,
     /// The search box searches the subfolders while it is typed in; off: it filters the folder shown, and Enter searches.
     pub search_as_you_type: bool,
+    /// A one-time BD Explorer migration to automatic recursive search.
+    pub search_as_you_type_offered: bool,
     /// The Home page is named "This PC" in the sidebar, on its tab and in the address bar (off).
     pub home_as_this_pc: bool,
     /// The disk usage page's list, as wide as its divider was last dragged.
@@ -3075,7 +3079,8 @@ impl Default for Settings {
             dialog_windows_off: Vec::new(),
             window: None,
             window_display: None,
-            date_format: DatePref::Application,
+            date_format: DatePref::System,
+            date_format_default_migrated: false,
             startup: StartupPref::Continue,
             startup_pages: Vec::new(),
             focus_new_tab: false,
@@ -3280,7 +3285,8 @@ impl Default for Settings {
             decimal_sizes: false,
             binary_prefixes: false,
             calculate_folder_sizes: false,
-            search_as_you_type: false,
+            search_as_you_type: true,
+            search_as_you_type_offered: false,
             home_as_this_pc: false,
             disk_list_width: 430.,
             folder_sizes_button: false,
@@ -4064,6 +4070,19 @@ impl Settings {
 
     /// Brings settings written by older versions up to date.
     pub fn migrate(&mut self) {
+        // The prior default displayed recent file timestamps as relative times (e.g. 7 hours ago).
+        // Existing files cannot distinguish that default from an earlier intentional selection.
+        // Adopt the local system date once; keep any other format, and every later choice.
+        if !self.date_format_default_migrated {
+            if self.date_format == DatePref::Application {
+                self.date_format = DatePref::System;
+            }
+            self.date_format_default_migrated = true;
+        }
+        if !self.search_as_you_type_offered {
+            self.search_as_you_type = true;
+            self.search_as_you_type_offered = true;
+        }
         // older files: "restore_session = false" means "start with a new tab"
         if !self.restore_session && self.startup == StartupPref::Continue {
             self.startup = StartupPref::NewTab;
@@ -4519,6 +4538,55 @@ mod layout_direction_tests {
         assert_eq!(LayoutDirection::Auto.is_rtl(Lang::System), Lang::System.resolve().is_rtl());
         assert!(!LayoutDirection::Ltr.is_rtl(Lang::System));
         assert!(LayoutDirection::Rtl.is_rtl(Lang::System));
+    }
+}
+
+#[cfg(test)]
+mod date_format_tests {
+    use super::{DatePref, Settings};
+
+    #[test]
+    fn new_and_old_default_installs_use_the_system_date() {
+        assert_eq!(DatePref::default(), DatePref::System);
+        assert_eq!(Settings::default().date_format, DatePref::System);
+        for text in ["", "date_format = \"application\"\n"] {
+            let s = Settings::parse_migrated(text).unwrap();
+            assert_eq!(s.date_format, DatePref::System);
+            assert!(s.date_format_default_migrated);
+        }
+    }
+
+    #[test]
+    fn the_default_migration_preserves_other_formats_and_later_choices() {
+        for (text, expected) in [("system", DatePref::System), ("universal", DatePref::Universal)] {
+            let s = Settings::parse_migrated(&format!("date_format = \"{text}\"\n")).unwrap();
+            assert_eq!(s.date_format, expected);
+            assert!(s.date_format_default_migrated);
+        }
+        let mut s = Settings::parse_migrated("").unwrap();
+        s.date_format = DatePref::Application;
+        let saved = toml::to_string_pretty(&s).unwrap();
+        let reloaded = Settings::parse_migrated(&saved).unwrap();
+        assert_eq!(reloaded.date_format, DatePref::Application);
+        assert!(reloaded.date_format_default_migrated);
+    }
+}
+
+#[cfg(test)]
+mod automatic_search_tests {
+    use super::Settings;
+
+    #[test]
+    fn automatic_search_is_default_and_migrates_off_once() {
+        assert!(Settings::default().search_as_you_type);
+        let mut old = Settings { search_as_you_type: false, ..Settings::default() };
+        old.migrate();
+        assert!(old.search_as_you_type);
+        assert!(old.search_as_you_type_offered);
+        old.search_as_you_type = false;
+        let saved = toml::to_string(&old).unwrap();
+        let reopened = Settings::parse_migrated(&saved).unwrap();
+        assert!(!reopened.search_as_you_type, "a later intentional choice stays off");
     }
 }
 

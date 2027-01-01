@@ -2793,7 +2793,7 @@ pub fn render_button(ops: &Entity<Ops>, p: &Palette, cx: &App) -> AnyElement {
         .children(crate::transfer_view::ring_layer(&ring, ring_color, p.text, animate))
         .children(crate::transfer_view::pulse_layer(&ring, p.accent, animate))
         .child(Icon::new(if unseen { L::CircleAlert } else { L::ListChecks }).size(icon::MD))
-        .when(running == 0 && matches!(crate::installer::state(), crate::installer::State::Ready(_)), |d| {
+        .when(running == 0 && matches!(crate::installer::state(), crate::installer::State::Ready(_) | crate::installer::State::Available(_)), |d| {
             let dot = div().absolute().top(px(5.)).right(px(5.)).size(px(7.)).rounded_full().bg(p.accent);
             // a few seconds of pulse when it becomes ready (an endless one would keep drawing frames)
             let fresh = crate::installer::ready_since().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(8));
@@ -4006,13 +4006,13 @@ fn panel(ops: &Entity<Ops>, p: &Palette, cx: &App) -> Div {
 /// is ready (`None` otherwise).
 fn update_row(p: &Palette) -> Option<AnyElement> {
     use crate::installer::State;
-    let store = matches!(crate::installer::state(), State::StoreUpdate);
-    let (title, detail, pct, ready) = match crate::installer::state() {
+    let state = crate::installer::state();
+    let available = matches!(state, State::Available(_));
+    let (title, detail, pct, ready) = match state {
         State::Downloading(v, pct) => (t!("rustyfiles {v} indiriliyor").replace("{v}", &v), crate::i18n::pct(pct as f32), Some(pct), false),
         State::Preparing(v) => (t!("rustyfiles {v} hazırlanıyor").replace("{v}", &v), t!("Hazırlanıyor…").to_string(), None, false),
-        State::Ready(v) => (t!("rustyfiles {v} hazır").replace("{v}", &v), t!("Yeniden başlatınca kurulur").to_string(), None, true),
-        // (the Store edition: told here too; its button opens the Store page instead of restarting)
-        State::StoreUpdate => (t!("Microsoft Store'da yeni sürüm var.").to_string(), String::new(), None, true),
+        State::Ready(v) => (t!("rustyfiles {v} hazır").replace("{v}", &v), t!("Yeniden başlat ve güncelle").to_string(), None, true),
+        State::Available(v) => (format!("{} {v}", t!("Yeni sürüm var:")), t!("Güncellemeler GitHub'dan gelir.").to_string(), None, false),
         _ => return None,
     };
     Some(
@@ -4038,7 +4038,7 @@ fn update_row(p: &Palette) -> Option<AnyElement> {
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
                             .child(div().text_xs().text_color(p.text_secondary).child(detail)),
                     )
-                    .when(ready, |d| {
+                    .when(ready || available, |d| {
                         d.child(
                             div()
                                 .id("sc-update-restart")
@@ -4051,12 +4051,12 @@ fn update_row(p: &Palette) -> Option<AnyElement> {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.9))
-                                .child(if store { t!("Microsoft Store'da aç") } else { t!("Yeniden başlat") })
+                                .child(if ready { t!("Yeniden başlat ve güncelle") } else { t!("İndir") })
                                 .on_click(move |_, _, cx| {
-                                    if store {
-                                        cx.open_url(crate::settings_view::STORE_PAGE);
-                                    } else {
+                                    if ready {
                                         crate::installer::restart_to_update_saving(cx);
+                                    } else {
+                                        crate::settings_view::download_update_now(cx);
                                     }
                                 }),
                         )
@@ -4087,7 +4087,7 @@ pub fn update_toast(p: &Palette, picker: bool, dismissed: Option<&str>) -> Optio
     let (title, line) = if important {
         (t!("Önemli güncelleme: rustyfiles {v}").replace("{v}", &v), t!("Önemli düzeltmeler içeriyor. Şimdi yeniden başlatın.").to_string())
     } else {
-        (t!("rustyfiles {v} hazır").replace("{v}", &v), t!("Yeniden başlatınca kurulur").to_string())
+        (t!("rustyfiles {v} hazır").replace("{v}", &v), t!("Yeniden başlat ve güncelle").to_string())
     };
     Some(
         div()

@@ -4809,7 +4809,7 @@ impl FolderView {
         self.home_selected.clone()
     }
 
-    fn load_inner(&mut self, soft: bool, cx: &mut Context<Self>) {
+    fn reset_listing(&mut self, soft: bool, cx: &mut Context<Self>) {
         #[cfg(windows)]
         {
             // Disabling the add-on can clear the rows while an inline editor is open.
@@ -4886,7 +4886,10 @@ impl FolderView {
                 });
             }));
         }
+    }
 
+    fn load_inner(&mut self, soft: bool, cx: &mut Context<Self>) {
+        self.reset_listing(soft, cx);
         if let Location::Library { file, .. } = self.location().clone() {
             self.library_save = self
                 .places
@@ -6930,7 +6933,53 @@ impl FolderView {
 
     /// The place a search with this `root` was started from, for leaving it.
     pub(crate) fn places_searched(&self, root: PathBuf, cx: &App) -> Location {
+        // An all-drives search can also have been started in a folder; restore that place when leaving it.
+        if root.as_os_str().is_empty()
+            && let Some(place) = self.history.back_entries().next()
+            && matches!(place, Location::Path(_) | Location::Library { .. } | Location::Home)
+        {
+            return place.clone();
+        }
         self.places.read(cx).searched(root)
+    }
+
+    /// Stop the old search before a new query is ready, including its queued list messages and preview.
+    pub(crate) fn pause_live_search(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.location(), Location::Search { .. }) || self.cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        crate::hover_tip::dismiss(cx);
+        self.reset_listing(false, cx);
+        self.cancel.store(true, Ordering::Relaxed);
+        self.rebuild_visible();
+        self.loading = true;
+        self.load_started = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn search_waiting(&self) -> bool {
+        matches!(self.location(), Location::Search { .. }) && self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Hold the latest query in this pane's history even when switching tabs during the debounce.
+    pub(crate) fn defer_live_search(&mut self, root: PathBuf, q: String, kind: SearchKind, cx: &mut Context<Self>) {
+        let to = Location::Search { root, query: q, kind }.cleaned();
+        if *self.location() == to {
+            return;
+        }
+        let searching = matches!(self.location(), Location::Search { .. });
+        if !self.search_waiting() {
+            self.remember_scroll();
+        }
+        if searching {
+            self.history.replace_current(to);
+        } else {
+            self.history.navigate(to);
+        }
+        self.filter.query.clear();
+        self.query_by_filter = false;
+        self.pause_live_search(cx);
+        cx.notify();
     }
 
     /// The search box while it is typed in: the results under `root` take the folder's place, and each further change takes the
@@ -6938,11 +6987,11 @@ impl FolderView {
     pub fn live_search(&mut self, root: PathBuf, q: String, kind: SearchKind, cx: &mut Context<Self>) {
         let searching = matches!(self.location(), Location::Search { .. });
         let to = match q.is_empty() {
-            false => Location::Search { root, query: q, kind },
-            true if searching && !root.as_os_str().is_empty() => self.places.read(cx).searched(root),
+            false => Location::Search { root, query: q, kind }.cleaned(),
+            true if searching => self.places_searched(root, cx),
             true => return,
         };
-        if *self.location() == to {
+        if *self.location() == to && !self.search_waiting() {
             return;
         }
         if searching {

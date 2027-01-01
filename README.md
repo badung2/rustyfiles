@@ -2,7 +2,9 @@
 
 A separate Windows-focused fork of [rustyfiles](https://github.com/gelenmedya/rustyfiles) by Özer Güzel (gelenmedya). The original MIT [LICENSE](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md) remain in this repository.
 
-The fork uses its own application/configuration identity (`bd-explorer-rf`) and the locally installed Windows File Explorer icon at runtime. No Microsoft icon assets are redistributed. The original updater is disabled until this fork has its own release configuration.
+The fork uses its own application/configuration identity (`bd-explorer-rf`) and the locally installed Windows File Explorer icon at runtime. No Microsoft icon assets are redistributed. Updates in the installed Windows app are checked against [this fork’s Releases](https://github.com/badung2/rustyfiles/releases), never the upstream project. Only an explicit download and restart can apply a full package whose SHA-256, application ID and version match the fork’s stable release feed. The `bd-explorer-rf` installation identity and user data are retained.
+
+The upstream README below documents the original project. Its download links are for the original application, not BD Explorer.
 
 ---
 

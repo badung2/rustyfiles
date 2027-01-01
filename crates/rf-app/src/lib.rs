@@ -1002,6 +1002,8 @@ fn save_and_quit(cx: &mut App) {
     // (up to 2 s on this thread). Hide them now, after the gate: a held-back quit must not hide a
     // window it is keeping (issue 3699).
     workspace::hide_all_windows(cx);
+    #[cfg(windows)]
+    workspace::stop_argus(cx);
     cx.global::<settings::Settings>().clone().save();
     // the search index keeps its place in the change journal (or its changes): the next start
     // then catches up instead of walking the drives; bounded, quitting must not hang on it

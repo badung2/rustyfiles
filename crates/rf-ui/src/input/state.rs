@@ -180,6 +180,8 @@ impl InputState {
     }
 
     pub fn value(&self) -> SharedString { self.value.text.clone() }
+    /// The platform's marked text is still being composed, not yet committed by the user.
+    pub fn is_composing(&self) -> bool { self.composition.is_some() }
     pub fn selected_range(&self) -> Range<usize> { self.value.range() }
     pub fn cursor(&self) -> usize { self.value.head }
     /// The text the edit behind the last `Change` took out: the selection that was typed over, for one. A subscriber cannot tell it from

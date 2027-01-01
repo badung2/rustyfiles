@@ -9418,7 +9418,7 @@ fn privacy(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let wide = crate::look::config::get(cx).look_system_wide;
     // (the page, the title its row is marked by, if it has one there, the title shown, and the state or what it does)
     let rows: Vec<(Sub, Option<&'static str>, &'static str, String)> = vec![
-        (Sub::Updates, None, t!("Güncellemeler"), format!("{} · GitHub", t!("Sürümler sayfası"))),
+        (Sub::Updates, None, t!("Güncellemeler"), format!("{} · GitHub", t!("Güncellemeleri denetle"))),
         (Sub::Addons, None, t!("Eklenti listesi"), t!("Bir eklenti kuruluyken 6 saatte bir, eklenti mağazası açılınca da okunur").to_string()),
         // (addons_page::load_stats: the stars and downloads of each add-on's repository, asked of api.github.com when kept ones are
         // older than 12 hours)
@@ -9494,15 +9494,58 @@ pub(crate) fn open_url(url: &'static str) {
     });
 }
 
-/// Update status and the button that fits it (Settings → About).
+/// Own-fork update status, with a separately authorized check/download/restart.
 fn update_card(p: &Palette, _s: &Settings) -> AnyElement {
-    card(p, L::RefreshCw, t!("Güncellemeler"),
-        Some(t!("Bu kopya kurulum programıyla kurulmadı: güncellemeleri GitHub'dan indirin.")),
-        button("upd-web", p, t!("Güncellemeleri denetle"), |_, _| open_url(RELEASES_URL)))
+    use crate::installer::State;
+    let state = crate::installer::state();
+    let status = match &state {
+        State::NotInstalled | State::Store | State::StoreUpdate => t!("Bu kopya kurulum programıyla kurulmadı: güncellemeleri GitHub'dan indirin.").to_string(),
+        State::Idle => t!("Güncellemeler GitHub'dan gelir.").to_string(),
+        State::Checking => t!("Denetleniyor…").to_string(),
+        State::UpToDate => t!("rustyfiles güncel.").to_string(),
+        State::Available(v) => format!("{} {v}", t!("Yeni sürüm var:")),
+        State::Downloading(v, pct) => format!("{} {v} · {}", t!("İndiriliyor:"), crate::i18n::pct(*pct as f32)),
+        State::Preparing(v) => format!("{} {v}", t!("Hazırlanıyor:")),
+        State::Ready(v) => format!("{v} · {}", t!("Güncelleme hazır")),
+        State::Failed(e) => format!("{} {e}", t!("Denetlenemedi:")),
+    };
+    let detail = format!("{} {} · {status}", t!("Sürüm"), crate::installer::version());
+    let check = || button("upd-check", p, t!("Güncellemeleri denetle"), |window, cx| {
+        check_updates_now(cx);
+        window.refresh();
+    });
+    let control = match state {
+        State::NotInstalled | State::Store | State::StoreUpdate => button("upd-web", p, t!("Sürümler sayfası"), |_, _| open_url(RELEASES_URL)),
+        State::Available(_) => h_flex().gap_2().child(check()).child(button("upd-download", p, t!("İndir"), |window, cx| {
+            download_update_now(cx);
+            window.refresh();
+        })).into_any_element(),
+        State::Ready(_) => h_flex().gap_2().child(check()).child(button("upd-restart", p, t!("Yeniden başlat ve güncelle"), |_, cx| {
+            crate::installer::restart_to_update_saving(cx);
+        })).into_any_element(),
+        State::Checking | State::Downloading(..) | State::Preparing(_) => div().into_any_element(),
+        _ => check(),
+    };
+    card(p, L::RefreshCw, t!("Güncellemeler"), Some(&detail), control)
 }
 
-/// The original Store listing; retained only for the legacy status renderer.
-pub(crate) const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N240DPGLG00";
+fn check_updates_now(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let run = cx.background_executor().spawn(async { crate::installer::check(false) });
+        crate::installer::redraw_while_busy(cx).await;
+        run.await;
+        cx.update(|cx| cx.refresh_windows());
+    }).detach();
+}
+
+pub(crate) fn download_update_now(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let run = cx.background_executor().spawn(async { crate::installer::download_available() });
+        crate::installer::redraw_while_busy(cx).await;
+        run.await;
+        cx.update(|cx| cx.refresh_windows());
+    }).detach();
+}
 
 const REPO_URL: &str = "https://github.com/gelenmedya/rustyfiles";
 const SITE_URL: &str = "https://rustyfiles.com";

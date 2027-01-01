@@ -166,6 +166,22 @@ pub(crate) fn target_parsing_name(path: &Path) -> Option<String> {
     }
 }
 
+/// The explicit application identity of a shortcut, if Windows can read it.
+pub(crate) fn app_user_model_id(path: &Path) -> Option<String> {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc};
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    let (link, _) = load_link(path).ok()?;
+    unsafe {
+        let store: IPropertyStore = link.cast().ok()?;
+        let v = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        let p = PropVariantToStringAlloc(&v).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.filter(|s| !s.is_empty())
+    }
+}
+
 /// Reads everything the Shortcut tab shows from a `.lnk` file.
 pub fn details(path: &Path) -> anyhow::Result<Details> {
     let (link, _file) = load_link(path)?;

@@ -4547,6 +4547,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Diğer sayfaların ayarları, diliniz, sık kullanılanlarınız ve sekmeleriniz aynen kalır. Birkaç ayar ancak yeniden başlatılınca etkili olur; yeniden başlatma istenir.", "Other pages' settings, your language, favourites and tabs stay as they are. A few settings only take effect after a restart; the app will ask."),
     ("Diliniz, sık kullanılanlarınız ve sekmeleriniz kalır. Birkaç ayar ancak yeniden başlatılınca etkili olur; yeniden başlatma istenir.", "Your language, favourites and tabs stay. A few settings only take effect after a restart; the app will ask."),
     ("En altta Ayarlar'ın üstünde, listede (hyperdownload ile birlikte) ya da sabitlenmiş klasörlerin arasında", "At the bottom above Settings, in the list (with hyperdownload), or among pinned folders"),
+    ("Güncellemeden önce dosya işlemlerinin bitmesini bekleyin.", "Wait for file operations to finish before updating."),
 ];
 
 

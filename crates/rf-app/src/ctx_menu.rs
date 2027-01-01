@@ -242,6 +242,10 @@ impl FolderView {
                 menu.items.extend([own_new_folder(&me), own_new_text(&me)]);
             } else {
                 menu.items.push(Item::action(t!("Aç"), icon(L::FolderOpen), act(&me, |v, _, cx| v.open_from_menu(cx))).hint(crate::keymap_editor::menu_keys("Enter", cx)));
+                #[cfg(windows)]
+                if self.cloud_target().is_some() {
+                    menu.items.push(direct_new_folder(&me));
+                }
                 menu.items.push(Item::action(t!("Kes"), icon(L::Scissors), act(&me, |v, w, cx| v.copy_to_clipboard(Transfer::Move, w, cx))));
                 menu.items.push(Item::action(t!("Kopyala"), icon(L::Copy), act(&me, |v, w, cx| v.copy_to_clipboard(Transfer::Copy, w, cx))));
                 if self.selected.len() == 1 {
@@ -668,7 +672,12 @@ impl FolderView {
             open_row = Some(v.len());
             v.push(Item::action(t!("Aç"), open_icon, act(me, |v, _, cx| v.open_from_menu(cx))).hint(crate::keymap_editor::menu_keys("Enter", cx)));
         }
-        // a shortcut's "Open file location" right under Open, as in Explorer (issue 317): its target's folder, with the target selected
+        // New folder is an operation in the displayed folder, not in the selected item
+        // (including when the selected item is itself a folder).
+        if self.error.is_none() && selection_new_folder_target(self.location()) {
+            v.push(direct_new_folder(me));
+        }
+        // a shortcut's "Open file location" below the open/create rows: its target's folder, with the target selected
         if items.len() == 1 && !in_archive && items[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
             let link = items[0].clone();
             v.push(Item::action(t!("Dosya konumunu aç"), icon(L::FolderOpen), act(me, move |_, _, cx| {
@@ -1696,9 +1705,36 @@ fn own_new_many(me: &Me) -> Item {
     Item::action(t!("Listeden klasörler…"), icon(L::FolderPlus), act(me, |v, w, cx| v.create_many_folders(w, cx)))
 }
 
-fn own_new_folder(me: &Me) -> Item {
-    Item::action(t!("Klasör"), MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true)), act(me, |v, w, cx| v.create_new(true, w, cx)))
+/// Selected-items menus must only offer creation in a concrete current folder, never in
+/// the first selected item's parent in Home, a search result, or another virtual listing.
+/// Actual FTP/SFTP folders and editable, non-nested archives use the existing create handler.
+fn selection_new_folder_target(location: &Location) -> bool {
+    let Location::Path(dir) = location else { return false };
+    if location.cloud_address().is_some() || rf_win::network::server_root(dir).is_some() {
+        return false;
+    }
+    if rf_win::ftp::is_remote(dir) {
+        return true;
+    }
+    if let Some((archive, inner)) = crate::archive_view::split(dir) {
+        // Avoid listing the archive on the UI thread to detect nested archives: an archive-like
+        // member name is conservatively treated as a read-only nested destination here.
+        return rf_archive::is_editable(&archive) && !inner.ancestors().any(crate::archive_view::may_be_archive_name);
+    }
+    true
+}
+
+fn new_folder_row(me: &Me, label: &'static str) -> Item {
+    Item::action(label, MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true)), act(me, |v, w, cx| v.create_new(true, w, cx)))
         .hint("Ctrl+Shift+N")
+}
+
+fn own_new_folder(me: &Me) -> Item {
+    new_folder_row(me, t!("Klasör"))
+}
+
+fn direct_new_folder(me: &Me) -> Item {
+    new_folder_row(me, t!("Yeni klasör"))
 }
 
 fn own_new_text(me: &Me) -> Item {
@@ -3281,10 +3317,15 @@ pub(crate) fn names_of_target(target: &ShellTarget) -> Vec<String> {
     }
 }
 
-/// Fills the "more" submenu of an open menu with the shell's items for `target` (sidebar,
-/// drives…); `me` receives "Rename" if the shell asks for it.
-pub fn load_shell_more(menu: WeakEntity<fluent_menu::MenuView>, target: ShellTarget, me: Me, cx: &mut App) {
+/// Fills the shell's existing menu for a sidebar folder or drive. The shell session and command
+/// ids stay the same when the rows are shown inline; no command runs until the user selects it.
+pub fn load_shell_more(menu: WeakEntity<fluent_menu::MenuView>, target: ShellTarget, me: Me, inline: bool, cx: &mut App) {
     let names = names_of_target(&target);
+    #[cfg(windows)]
+    let fallback_path = match &target {
+        ShellTarget::One(path) if !rf_win::ftp::is_remote(path) => Some(path.clone()),
+        _ => None,
+    };
     let (tx, rx) = oneshot::channel();
     rf_win::sta::run_menu(move |owner| {
         let _ = tx.send(rf_win::ctxmenu::build(owner, &target, false).map_err(|e| format!("{e:#}")));
@@ -3301,15 +3342,40 @@ pub fn load_shell_more(menu: WeakEntity<fluent_menu::MenuView>, target: ShellTar
                 }
                 Err(e) => {
                     log::warn!("shell menu: {e}");
+                    // If the shell could not give us a drawable menu, offer the real Windows
+                    // menu on demand instead of silently losing the commands. Success never
+                    // adds this redundant row; Shift+right-click remains the classic route.
+                    #[cfg(windows)]
+                    if inline && let Some(path) = fallback_path.clone() {
+                        return finish_sidebar_more(&menu, Pending::Ready(Rc::new(vec![
+                            Item::action(t!("Diğer seçenekleri göster"), icon(L::Ellipsis), move |_, _| {
+                                let path = path.clone();
+                                rf_win::sta::run(move |owner| {
+                                    if let Err(e) = rf_win::ctxmenu::show_for_one(owner, &path, cursor(), true, &[]) {
+                                        log::warn!("sidebar classic menu: {e:#}");
+                                    }
+                                });
+                            })
+                        ])), inline, cx);
+                    }
                     Pending::Failed
                 }
             };
-            if let Some(m) = menu.upgrade() {
-                m.update(cx, |m, cx| m.set_pending("more", pending, cx));
-            }
+            finish_sidebar_more(&menu, pending, inline, cx);
         });
     })
     .detach();
+}
+
+fn finish_sidebar_more(menu: &WeakEntity<fluent_menu::MenuView>, pending: Pending, inline: bool, cx: &mut App) {
+    if let Some(m) = menu.upgrade().filter(|m| fluent_menu::is_showing(m, cx)) {
+        m.update(cx, |m, cx| {
+            m.set_pending("more", pending, cx);
+            if inline {
+                m.inline_pending("more", cx);
+            }
+        });
+    }
 }
 
 fn to_items(me: &Me, session: u64, items: &[ShellItem], cx: &mut App) -> Vec<Item> {
@@ -3564,6 +3630,59 @@ fn wallpaper_file(p: &std::path::Path) -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod new_menu_tests {
+    #[test]
+    fn selected_items_can_create_in_a_real_current_folder_not_a_virtual_listing() {
+        use super::selection_new_folder_target;
+        use rf_core::{Location, SearchKind};
+        use std::path::PathBuf;
+        let path = PathBuf::from(r"C:\Projects");
+        assert!(selection_new_folder_target(&Location::Path(path.clone())));
+        assert!(selection_new_folder_target(&Location::Path("ftp://example.invalid/folder".into())));
+        assert!(!selection_new_folder_target(&Location::Home));
+        assert!(!selection_new_folder_target(&Location::RecycleBin));
+        assert!(!selection_new_folder_target(&Location::this_pc()));
+        assert!(!selection_new_folder_target(&Location::Search { root: path, query: "abc".into(), kind: SearchKind::Name }));
+        assert!(!selection_new_folder_target(&Location::Library { file: "example.library-ms".into(), name: "Library".into() }));
+        #[cfg(windows)]
+        {
+            assert!(!selection_new_folder_target(&Location::Path(r"\\server".into())));
+            assert!(selection_new_folder_target(&Location::Path(r"\\server\share".into())));
+        }
+    }
+
+    #[test]
+    fn editable_archive_roots_offer_creation_but_read_only_and_nested_archives_do_not() {
+        use super::selection_new_folder_target;
+        use rf_core::Location;
+        let root = std::env::temp_dir().join(format!("rf-direct-new-folder-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+        std::fs::create_dir_all(&root).unwrap();
+        let zip = root.join("writable.zip");
+        let rar = root.join("readonly.rar");
+        std::fs::write(&zip, []).unwrap();
+        std::fs::write(&rar, []).unwrap();
+        let editable = selection_new_folder_target(&Location::Path(zip.clone()));
+        let readonly = selection_new_folder_target(&Location::Path(rar));
+        let nested = selection_new_folder_target(&Location::Path(zip.join("nested.zip")));
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(editable);
+        assert!(!readonly);
+        assert!(!nested);
+    }
+
+    #[test]
+    fn the_selected_items_menu_creates_in_its_displayed_folder_right_after_open() {
+        let src = include_str!("ctx_menu.rs");
+        let body = src.split_once("    fn items_menu(").unwrap().1.split_once("    fn background_menu(").unwrap().0;
+        let open = body.find("v.push(Item::action(t!(\"Aç\")").unwrap();
+        let new = body.find("v.push(direct_new_folder(me))").unwrap();
+        let types = body.find("let mut type_at = v.len();").unwrap();
+        assert!(open < new && new < types);
+        assert!(body.contains("selection_new_folder_target(self.location())"));
+        let row = src.split_once("fn new_folder_row(").unwrap().1.split_once("fn own_new_folder(").unwrap().0;
+        assert!(row.contains("v.create_new(true, w, cx)"));
+        assert!(!row.contains("selection_paths"));
+    }
+
     /// The New menu's kinds of file go by their names, ours among the shell's (issue 369).
     #[test]
     fn the_new_menu_lists_kinds_of_file_by_name() {

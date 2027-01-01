@@ -34,6 +34,7 @@ use crate::settings_nav::Sub;
 /// - `adaptive_offered`: the one-time move from "details" to "adaptive" was made; resetting it would offer the move again.
 /// - `background_offered`, `background_notice_due`: the one-time turn of background mode on was looked at, and its notice is due.
 /// - `flight_offered`: the one-time turn of the minimize flight on was looked at.
+/// - `date_format_default_migrated`: the one-time move to the Windows date format was made.
 /// - `live_wallpaper_offered`, `live_wallpaper_notice_due`: the same for the live-wallpaper turn-on.
 /// - `donate_never`, `donate_next_ms`, `donate_seen`: the coffee strip's own schedule and "never again".
 /// - `strip_answered_ms`: the day kept for the star or coffee strip.
@@ -62,7 +63,7 @@ pub(crate) const KEEP_ALWAYS: &[&str] = &[
     "live_wallpaper_offered", "parts_unnamed_in_old_file", "quick_setup_clicked", 
     "seasonal_notice", "seasonal_strip_seen", "star_asked", "starts", "tip_answered_ms", 
     "tips_done", "tips_waiting", "whats_new_seen", 
-    "seasonal_reset_done", "sidebar_devices_split",
+    "seasonal_reset_done", "sidebar_devices_split", "date_format_default_migrated",
 ];
 
 /// Fields no reset touches: this machine's own history, the same ones an export leaves out

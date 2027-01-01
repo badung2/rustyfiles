@@ -1,12 +1,14 @@
 //! Direct search of regular local text files, independent of the name index and Windows Search.
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rf_core::{Entry, entry, textload};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 // shortcut: skip large text files rather than allocating arbitrarily large decoded buffers.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -14,17 +16,22 @@ const PROBE_BYTES: usize = 4096;
 const BATCH: usize = 32;
 pub(crate) const PREVIEW_MAX_LINES: usize = 30;
 
+pub(crate) struct SnippetLine {
+    pub text: String,
+    pub matches: Vec<Range<usize>>,
+}
+
 pub(crate) struct Snippet {
     pub first: usize,
     pub matched: usize,
-    pub lines: Vec<String>,
+    pub lines: Vec<SnippetLine>,
 }
 
 impl Snippet {
-    pub(crate) fn visible_lines(&self, max: usize) -> impl Iterator<Item = (usize, &str)> {
+    pub(crate) fn visible_lines(&self, max: usize) -> impl Iterator<Item = (usize, &SnippetLine)> {
         let offset = self.matched - self.first;
         let start = offset.saturating_sub(max.saturating_sub(1) / 2).min(self.lines.len().saturating_sub(max));
-        self.lines.iter().enumerate().skip(start).take(max).map(|(i, line)| (self.first + i, line.as_str()))
+        self.lines.iter().enumerate().skip(start).take(max).map(|(i, line)| (self.first + i, line))
     }
 }
 
@@ -210,21 +217,70 @@ pub(crate) fn preview(path: &Path, query: &str, hinted_line: usize, cancel: &Ato
     Some(snippet(&text, &needle, matched))
 }
 
+// The folded search can compose or remove characters. Map its first hit back to the original
+// text before cropping a long line; do not allocate an offset table for a whole minified file.
+fn match_offset(line: &str, needle: &str) -> usize {
+    let folded = entry::fold_case(line);
+    let Some(at) = folded.find(needle) else { return 0 };
+    if line.is_ascii() { return at; }
+    let mut bytes = 0;
+    let mut part = String::new();
+    for (start, grapheme) in line.grapheme_indices(true) {
+        entry::fold_case_into(grapheme, &mut part);
+        bytes += part.len();
+        if bytes > at {
+            return line[..start].chars().count();
+        }
+    }
+    0
+}
+
+/// Ranges in the original (short, already cropped) preview line. Folding whole graphemes
+/// preserves NFC equivalence and keeps the highlights on valid UTF-8 boundaries.
+fn highlights(line: &str, needle: &str) -> Vec<Range<usize>> {
+    if needle.is_empty() { return Vec::new(); }
+    let mut folded = String::new();
+    let mut from = Vec::new();
+    let mut part = String::new();
+    for (start, grapheme) in line.grapheme_indices(true) {
+        entry::fold_case_into(grapheme, &mut part);
+        from.extend(std::iter::repeat_n(start..start + grapheme.len(), part.len()));
+        folded.push_str(&part);
+    }
+    let mut result: Vec<Range<usize>> = Vec::new();
+    for (at, _) in folded.char_indices() {
+        if !folded[at..].starts_with(needle) { continue; }
+        let span = from[at].start..from[at + needle.len() - 1].end;
+        // StyledText expects disjoint, sorted spans; overlapping matches share one color.
+        if let Some(last) = result.last_mut() && span.start < last.end {
+            last.end = last.end.max(span.end);
+        } else {
+            result.push(span);
+        }
+    }
+    result
+}
+
 fn snippet(text: &str, needle: &str, matched: usize) -> Snippet {
     let mut first = matched.saturating_sub((PREVIEW_MAX_LINES - 1) / 2);
     let available = text.lines().skip(first).take(PREVIEW_MAX_LINES).count();
     first = first.saturating_sub(PREVIEW_MAX_LINES - available);
     let lines = text.lines().enumerate().skip(first).take(PREVIEW_MAX_LINES).map(|(i, line)| {
         // A minified source can have megabytes in one line. Keep the part around the match, not its first bytes.
-        let offset = if i == matched {
-            let folded = entry::fold_case(line);
-            folded.find(needle).map_or(0, |at| folded[..at].chars().count().saturating_sub(24))
-        } else { 0 };
+        let offset = if i == matched { match_offset(line, needle).saturating_sub(24) } else { 0 };
         let mut chars = line.chars().skip(offset);
         let mut sample: String = chars.by_ref().take(200).collect();
-        if offset > 0 { sample.insert(0, '…'); }
+        // Mark the displayed source only, not the ellipses added by the preview.
+        let mut matches = highlights(&sample, needle);
+        if offset > 0 {
+            sample.insert(0, '…');
+            for span in &mut matches {
+                span.start += '…'.len_utf8();
+                span.end += '…'.len_utf8();
+            }
+        }
         if chars.next().is_some() { sample.push('…'); }
-        sample
+        SnippetLine { text: sample, matches }
     }).collect();
     Snippet { first, matched, lines }
 }
@@ -249,6 +305,37 @@ mod tests {
         assert!(!scan(b"BIN\x00HELLO", "hello", None));
         cancelled.store(true, Ordering::Relaxed);
         assert!(!scan(b"HELLO", "hello", None));
+    }
+
+    #[test]
+    fn source_highlights_keep_original_spelling_and_all_visible_matches() {
+        let matched = |line: &str, query: &str| {
+            highlights(line, &entry::fold_case(query))
+                .iter().map(|r| line[r.clone()].to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(matched("Chipset Dll log DLL dll", "DLL"), vec!["Dll", "DLL", "dll"]);
+        assert_eq!(matched("한글 DLL 한글", "한글"), vec!["한글", "한글"]);
+        assert_eq!(matched("e\u{301} É", "é"), vec!["e\u{301}", "É"]);
+        assert_eq!(matched("한 한", "한"), vec!["한", "한"]);
+        assert_eq!(matched("İ ı I", "i"), vec!["İ", "ı", "I"]);
+        assert_eq!(matched("aaa", "aa"), vec!["aaa"]);
+        assert!(matched("nothing to show", "").is_empty());
+        assert!(matched("nothing to show", "DLL").is_empty());
+    }
+
+    #[test]
+    fn the_matching_source_line_is_cropped_using_original_character_offsets() {
+        let text = format!("{} DLL another Dll", "e\u{301}".repeat(300));
+        let snippet = snippet(&text, "dll", 0);
+        let first = &snippet.lines[0];
+        assert!(first.text.starts_with('…'));
+        assert_eq!(first.matches.iter().map(|r| &first.text[r.clone()]).collect::<Vec<_>>(), vec!["DLL", "Dll"]);
+        let text = format!("{}…{}", "x".repeat(300), "y".repeat(300));
+        let snippet = super::snippet(&text, "…", 0);
+        let first = &snippet.lines[0];
+        assert_eq!(first.matches.len(), 1);
+        assert!(first.matches[0].start > 0);
+        assert!(first.matches[0].end < first.text.len());
     }
 
     #[test]

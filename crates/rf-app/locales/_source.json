@@ -27092,5 +27092,11 @@
   "key": "En altta Ayarlar'ın üstünde, listede (hyperdownload ile birlikte) ya da sabitlenmiş klasörlerin arasında",
   "tr": "En altta Ayarlar'ın üstünde, listede (hyperdownload ile birlikte) ya da sabitlenmiş klasörlerin arasında",
   "en": "At the bottom above Settings, in the list (with hyperdownload), or among pinned folders"
+ },
+ {
+   "id": "3833d1bd",
+   "key": "Güncellemeden önce dosya işlemlerinin bitmesini bekleyin.",
+   "tr": "Güncellemeden önce dosya işlemlerinin bitmesini bekleyin.",
+   "en": "Wait for file operations to finish before updating."
  }
 ]

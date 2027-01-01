@@ -9,7 +9,10 @@ use windows::core::PCWSTR;
 
 /// Product name for native Windows registrations, using the Windows UI language.
 pub fn product_display_name() -> &'static str {
-    let lang = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+    product_display_name_for(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
+}
+
+fn product_display_name_for(lang: u16) -> &'static str {
     if lang & 0x03ff == 0x0012 { "BD 탐색기" } else { "BD Explorer" }
 }
 
@@ -56,6 +59,13 @@ pub fn decode_text(raw: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_product_name_follows_windows_ui_language() {
+        assert_eq!(product_display_name_for(0x0412), "BD 탐색기");
+        assert_eq!(product_display_name_for(0x0409), "BD Explorer");
+        assert_eq!(product_display_name_for(0x0411), "BD Explorer");
+    }
 
     #[test]
     fn windows_1254_and_utf8() {

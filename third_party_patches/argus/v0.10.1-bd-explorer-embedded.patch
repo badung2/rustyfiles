@@ -1,18 +1,18 @@
 diff --git a/BD-EXPLORER-MODIFICATIONS.md b/BD-EXPLORER-MODIFICATIONS.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..2a01c729fd470462afba1196762d547740a22a72
+index 0000000000000000000000000000000000000000..6afcf9e21c5e4a4cffb80dd638ea1381029fbb51
 --- /dev/null
 +++ b/BD-EXPLORER-MODIFICATIONS.md
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,39 @@
 +# BD Explorer embedded-window variant of Argus
 +
-+Modified 2026-12-31, by BD Explorer contributors. Based on Argus v0.10.1,
++Modified 2027-01-01, by BD Explorer contributors. Based on Argus v0.10.1,
 +upstream commit f5dcdf717a2207e322218ed03a403c9b4dbb54e8. Upstream authors,
 +copyright notices, third-party notices, and AGPL-3.0-or-later license are
 +retained. This source is the corresponding source for the separately
 +executing Argus binary shipped in BD Explorer's installer.
 +
-+The only application changes add the explicit --bd-explorer-embedded command
++The application changes add the explicit --bd-explorer-embedded command
 +line option and omit the main window's client-drawn brand and caption buttons
 +in that mode. The embedded top/side About navigation item is omitted and
 +normal next/previous-page cycling skips it; explicit Ctrl+9 still reaches the
@@ -24,13 +24,16 @@ index 0000000000000000000000000000000000000000..2a01c729fd470462afba1196762d5477
 +processes and data handling are unchanged. Running without that flag retains
 +the normal Argus navigation, window controls and portable-copy notice.
 +Embedded mode alone skips tray registration and hides its tray controls.
++Its native top-level window fade is disabled, because the BD Explorer host
++controls the child window's visibility and it must remain fully opaque.
++The ordinary Argus window animation and in-page animations are unchanged.
 +
 +Build on Windows x64 with the upstream locked Cargo dependencies, MSVC/Windows
 +SDK, Rust 1.101.0, and Node specified by .node-version. The package is an
 +unsigned build of that exact modified source, using the original build script
 +(which first builds the required helpers):
 +
-+  $env:ARGUS_BUILD_METADATA = 'bd-explorer.embedded.3'
++  $env:ARGUS_BUILD_METADATA = 'bd-explorer.embedded.4'
 +  $env:CARGO_PROFILE_RELEASE_LTO = 'thin'
 +  $env:CARGO_BUILD_JOBS = '4'
 +  rustup run 1.101.0-x86_64-pc-windows-msvc node scripts/build.mjs --arch x64
@@ -61,6 +64,24 @@ index 9d84f5649733ee4761713e489f70e25965a11b01..d7a28be71a6b916bd7aa5b0cb795db3f
              cx.stop_propagation();
              return;
          }
+diff --git a/src-gpui/src/frontend/charts.rs b/src-gpui/src/frontend/charts.rs
+index 2c2653fa0ee3dc51929e1aee28380863208ce1b2..f567aa137d5dba9295ae685fc6de18c9fb44c3c3 100644
+--- a/src-gpui/src/frontend/charts.rs
++++ b/src-gpui/src/frontend/charts.rs
+@@ -2127,9 +2127,10 @@ impl Desktop {
+             self.host
+                 .get_window("main")
+                 .and_then(|window| window.hwnd().ok()),
+-            self.prefs
+-                .get::<Option<bool>>("motion.window", None)
+-                .unwrap_or(system),
++            !self.options.bd_explorer_embedded
++                && self.prefs
++                    .get::<Option<bool>>("motion.window", None)
++                    .unwrap_or(system),
+         );
+         let saved = self
+             .prefs
 diff --git a/src-gpui/src/frontend/layout.rs b/src-gpui/src/frontend/layout.rs
 index 1dabcb64d0f81042d7668482243c8be501d56e18..9f6b06ce57e14d91b6da9b795b658d39b6d9d669 100644
 --- a/src-gpui/src/frontend/layout.rs
@@ -352,6 +373,23 @@ index 4953041442e35cfa1a3ce7001a6d37f94459c1f9..e4173ff12a71af2c1e45f6c67291e948
              test: args.iter().any(|s| s == "--test") || fixture.is_some(),
              control_stdin: args.iter().any(|s| s == "--control-stdin"),
              identifier,
+diff --git a/src-gpui/src/platform/windows.rs b/src-gpui/src/platform/windows.rs
+index cb60495f66129584089c7a4e669472d1698cb387..4da913e66cbee5a8c6de8e025f4552b98068aafc 100644
+--- a/src-gpui/src/platform/windows.rs
++++ b/src-gpui/src/platform/windows.rs
+@@ -62,7 +62,11 @@ pub(crate) fn attach_window(host: &Host, options: &Options, window: &mut Window,
+                 );
+                 argus_service::admin::window_relaunch(&host.config().identifier, hwnd);
+             }
+-            crate::window_motion::install(hwnd, crate::shell::resync_visibility);
++            // BD Explorer owns visibility and motion once this window is a child.
++            // Native fades are for top-level windows and must not layer the child.
++            if !options.bd_explorer_embedded {
++                crate::window_motion::install(hwnd, crate::shell::resync_visibility);
++            }
+             crate::activation::install(hwnd);
+             if !options.test {
+                 crate::window_picker::install(host, hwnd);
 diff --git a/src-gpui/src/shell.rs b/src-gpui/src/shell.rs
 index 8611c93a607354d3330fd690500495ef7539afe3..4d11d3da9da07d5998038aac2d90d88c7c335b4d 100644
 --- a/src-gpui/src/shell.rs
