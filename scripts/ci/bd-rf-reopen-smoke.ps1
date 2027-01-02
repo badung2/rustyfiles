@@ -262,12 +262,14 @@ function Last-Window-Closed([IntPtr]$Root,[int]$HostId){
   Close-Exact $Root
   return Wait-Condition { ![NativeProof]::IsWindow($Root) -and @(Get-BDApps|Where-Object Id -eq $HostId).Count -eq 1 } 15
 }
-function Toggle-From-Settings([IntPtr]$Root){
+function Toggle-From-Settings([IntPtr]$Root,[bool]$Enable=$true){
   if(!(Focus-Owner $Root)){throw 'Could not focus the real settings window'}
   # The deep link paints a blue wash only on this exact setting. Settings cards
   # are not named in GPUI's UIA tree, so use the rendered highlight and real mouse.
-  Capture-Owner $Root 'reopen-switch-before-click'
-  $bmp=[Drawing.Bitmap]::FromFile((Join-Path $OutputDirectory 'reopen-switch-before-click.png'))
+  $direction=if($Enable){'on'}else{'off-ko'}
+  $before="reopen-switch-before-$direction"
+  Capture-Owner $Root $before
+  $bmp=[Drawing.Bitmap]::FromFile((Join-Path $OutputDirectory "$before.png"))
   $dpi=[NativeProof]::GetDpiForWindow($Root)/96
   $top=-1;$bottom=-1;$bandTop=-1;$bandLast=-1
   try{
@@ -288,7 +290,7 @@ function Toggle-From-Settings([IntPtr]$Root){
         $bandTop=-1
       }
     }
-    Check 'toggle_visible' ($top -ge 0 -and ($bottom-$top) -ge 55*$dpi -and ($bottom-$top) -le 145*$dpi)
+    Check "toggle_visible_$direction" ($top -ge 0 -and ($bottom-$top) -ge 55*$dpi -and ($bottom-$top) -le 145*$dpi)
     $center=[int](($top+$bottom)/2)
     $edge=-1
     for($x=$bmp.Width-6;$x -gt $x1-12;$x--){
@@ -303,13 +305,15 @@ function Toggle-From-Settings([IntPtr]$Root){
     $originY=[math]::Max($rect.Top,$screen.Top)
     $clickX=[int]($originX+$edge-36*$dpi)
     $clickY=[int]($originY+$center)
-    $proof.toggle_click=@{x=$clickX;y=$clickY;band=@($top,$bottom);edge=$edge;dpi=$dpi}
+    $proof["toggle_click_$direction"]=@{x=$clickX;y=$clickY;band=@($top,$bottom);edge=$edge;dpi=$dpi}
   }finally{$bmp.Dispose()}
   $null=[NativeProof]::SetCursorPos($clickX,$clickY)
   [NativeProof]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
   [NativeProof]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
-  Check 'toggle_saved_from_gui' (Wait-Condition { (Get-Content -LiteralPath $settings -Raw) -match '(?m)^open_home_on_reopen = true$' } 12)
-  Capture-Owner $Root 'settings-home-toggle-on'
+  $wanted=if($Enable){'true'}else{'false'}
+  $pattern="(?m)^open_home_on_reopen = $wanted$"
+  Check "toggle_saved_from_gui_$direction" (Wait-Condition { (Get-Content -LiteralPath $settings -Raw) -match $pattern } 12)
+  Capture-Owner $Root "settings-home-toggle-$direction"
 }
 
 try {
@@ -380,9 +384,42 @@ try {
   Stop-Process -Id $id -Force
   Check 'killed_host_job_cleans_up_guest' (Wait-Condition { @(Get-BDApps).Count -eq 0 -and @(Argus-Guests).Count -eq 0 } 20)
   Check 'home_setting_survives_process_restart' ((Get-Content -LiteralPath $settings -Raw) -match '(?m)^open_home_on_reopen = true$')
+  # Switch the isolated fixture to Korean before the cold start and verify a
+  # real click in the translated row can restore last-folder mode again.
+  $cfg=Get-Content -LiteralPath $settings -Raw
+  $cfg -replace '(?m)^language = "[^"]+"
+}finally{
+  $proof|ConvertTo-Json -Depth 7|Set-Content -LiteralPath (Join-Path $OutputDirectory 'reopen-proof.json') -Encoding utf8NoBOM
+  $proof|ConvertTo-Json -Depth 7 -Compress|Write-Host
+  foreach($p in @(Get-BDApps)){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue}
+  $env:BD_EXPLORER_RF_CONFIG_DIR=$previousConfig
+  $env:RUSTYFILES_STATE_API=$previousState
+  $env:RUSTYFILES_MULTI_INSTANCE=$previousMulti
+}
+, 'language = "ko-KR"' | Set-Content -LiteralPath $settings -Encoding utf8NoBOM
   $null=Launch
   $w=Get-Main
   Check 'cold_reopen_home' ($w.pid -ne $id -and (Wait-Condition {On-Page 'home'} 15))
+  Check 'korean_ui_is_active' (Wait-Condition { [bool](Find-El $w.root '^작업 관리자
+}finally{
+  $proof|ConvertTo-Json -Depth 7|Set-Content -LiteralPath (Join-Path $OutputDirectory 'reopen-proof.json') -Encoding utf8NoBOM
+  $proof|ConvertTo-Json -Depth 7 -Compress|Write-Host
+  foreach($p in @(Get-BDApps)){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue}
+  $env:BD_EXPLORER_RF_CONFIG_DIR=$previousConfig
+  $env:RUSTYFILES_STATE_API=$previousState
+  $env:RUSTYFILES_MULTI_INSTANCE=$previousMulti
+}
+ 'ControlType.ListItem') } 10)
+  $null=Launch '--settings=tabs/opening#open_home_on_reopen'
+  Check 'korean_settings_opened' (Wait-Condition {On-Page 'settings'} 15)
+  Start-Sleep -Milliseconds 650
+  Toggle-From-Settings $w.root $false
+  $null=Launch ('"'+$a+'"')
+  Check 'navigate_to_last_folder_again' (Wait-Condition {On-Page 'folder' $a} 15)
+  Check 'close_after_switching_off' (Last-Window-Closed $w.root $w.pid)
+  $null=Launch
+  $again=Get-Main
+  Check 'switch_off_restores_last_folder_again' ($again.pid -eq $w.pid -and (Wait-Condition {On-Page 'folder' $a} 15))
   $proof.pass=$true
 }finally{
   $proof|ConvertTo-Json -Depth 7|Set-Content -LiteralPath (Join-Path $OutputDirectory 'reopen-proof.json') -Encoding utf8NoBOM
