@@ -188,7 +188,7 @@ try{
   $vs=& $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
   if(!$vs){throw 'No Visual C++ tools for test Shell extension'}
   $vc=Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat';$compile=Join-Path $profile 'build-fixture.cmd'
-  @('@echo off',"call ""$vc""",'if errorlevel 1 exit /b 1',"cd /d ""$profile""","cl.exe /nologo /LD /EHsc /O2 /std:c++17 /DUNICODE /D_UNICODE /Fe:""$dll"" ""$src"" /link user32.lib ole32.lib uuid.lib")|Set-Content -LiteralPath $compile -Encoding ascii
+  @('@echo off',"call ""$vc""",'if errorlevel 1 exit /b 1',"cd /d ""$profile""","cl.exe /nologo /LD /EHsc /O2 /std:c++17 /DUNICODE /D_UNICODE /Fe:""$dll"" ""$src"" /link /EXPORT:DllGetClassObject /EXPORT:DllCanUnloadNow user32.lib ole32.lib uuid.lib")|Set-Content -LiteralPath $compile -Encoding ascii
   & cmd.exe /d /c $compile
   if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dll)){throw 'Test Shell extension compile failed'}
   $types=@(@{ext='.bdmenuready';prog='BDExplorerQA.MenuLayoutReady';guid='{23951756-4f5b-4dae-9de6-b8e5c0f0c570}'},@{ext='.bdmenuslow';prog='BDExplorerQA.MenuLayoutSlow';guid='{c92b7f13-36af-4ef1-b504-5cff73230a21}'})

@@ -85,7 +85,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE LockServer(BOOL) override { return S_OK; }
 };
-extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void** out) {
+STDAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void** out) {
     if (!IsEqualCLSID(clsid, ready_clsid) && !IsEqualCLSID(clsid, slow_clsid)) return CLASS_E_CLASSNOTAVAILABLE;
     Factory* f = new(std::nothrow) Factory(IsEqualCLSID(clsid, slow_clsid));
     if (!f) return E_OUTOFMEMORY;
@@ -93,4 +93,4 @@ extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid
     f->Release();
     return hr;
 }
-extern "C" __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow() { return S_FALSE; }
+STDAPI DllCanUnloadNow(void) { return S_FALSE; }

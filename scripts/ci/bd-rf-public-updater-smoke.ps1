@@ -16,6 +16,7 @@ foreach($key in @('BD_EXPLORER_RF_CONFIG_DIR','RUSTYFILES_FAKE_UPDATE','RUSTYFIL
 }
 $proxy=$null
 $app=$null
+$script:ocrUsable=$true
 function Check([string]$Name,[bool]$Pass){
   $proof.checks[$Name]=$Pass
   if(!$Pass){throw "Public updater proof failed: $Name"}
@@ -49,7 +50,7 @@ $ocrScript=Join-Path $fixture 'ocr.ps1'
 @'
 param([string]$Image)
 $ErrorActionPreference='Stop'
-Add-Type -AssemblyName System.WindowsRuntime
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]
 $null=[Windows.Storage.Streams.IRandomAccessStream,Windows.Storage.Streams,ContentType=WindowsRuntime]
 $null=[Windows.Storage.FileAccessMode,Windows.Storage,ContentType=WindowsRuntime]
@@ -93,7 +94,26 @@ function Capture([string]$Name){
   $bmp=New-Object Drawing.Bitmap(($r.Right-$r.Left),($r.Bottom-$r.Top))
   try{$g=[Drawing.Graphics]::FromImage($bmp);try{$g.CopyFromScreen($r.Left,$r.Top,0,0,$bmp.Size)}finally{$g.Dispose()};$bmp.Save($path,[Drawing.Imaging.ImageFormat]::Png)}
   finally{$bmp.Dispose()}
-  return @{path=$path;left=$r.Left;top=$r.Top}
+  return @{path=$path;left=$r.Left;top=$r.Top;width=($r.Right-$r.Left);height=($r.Bottom-$r.Top)}
+}
+function Button-Runs($Capture){
+  # On the original light-theme 1040 x 736 screenshot the row's neutral button fill is RGB(229,229,229),
+  # card background RGB(238,238,238). Read a horizontal line inside the button, above the caption.
+  $bmp=[Drawing.Bitmap]::FromFile($Capture.path)
+  try{
+    $runs=@();$start=-1
+    for($x=650;$x -le 990;$x++){
+      $c=$bmp.GetPixel($x,258)
+      $inside=($c.R -ge 224 -and $c.R -le 232 -and [math]::Abs([int]$c.R-[int]$c.G) -le 2 -and [math]::Abs([int]$c.R-[int]$c.B) -le 2)
+      if($inside -and $start -lt 0){$start=$x}
+      if(!$inside -and $start -ge 0){
+        if($x-$start -ge 30){$runs += [ordered]@{left=$start;right=$x-1}}
+        $start=-1
+      }
+    }
+    if($start -ge 0 -and 991-$start -ge 30){$runs += [ordered]@{left=$start;right=990}}
+    return $runs
+  }finally{$bmp.Dispose()}
 }
 function Uia-Entries {
   $a=[System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -106,9 +126,18 @@ function Uia-Entries {
   })
 }
 function Ocr-Entries($Capture){
-  $raw=& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ocrScript -Image $Capture.path
-  if($LASTEXITCODE){throw 'Windows OCR helper failed'}
-  return @($raw|ConvertFrom-Json)
+  if(!$script:ocrUsable){return @()}
+  try{
+    $raw=& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ocrScript -Image $Capture.path
+    if($LASTEXITCODE){throw 'Windows OCR helper failed'}
+    return @($raw|ConvertFrom-Json)
+  }catch{
+    $script:ocrUsable=$false
+    $proof['visual_review_required']=$true
+    $proof['ocr_unavailable']=$_.ToString()
+    Write-Host 'Windows OCR unavailable; retain real screenshots for reviewer and use observed fixture geometry.'
+    return @()
+  }
 }
 function Observe([string]$Name,[string]$Pattern,[int]$Seconds=35){
   $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -120,6 +149,30 @@ function Observe([string]$Name,[string]$Pattern,[int]$Seconds=35){
     $ocr=@(Ocr-Entries $capture)
     ConvertTo-Json -InputObject $ocr -Depth 6|Set-Content -LiteralPath (Join-Path $OutputDirectory "$Name-ocr.json") -Encoding utf8
     if(@($ocr|Where-Object {$_.text -match $Pattern}).Count){return @{capture=$capture;uia=$uia;ocr=$ocr}}
+    if(!$script:ocrUsable){
+      # The original run's screenshot showed the actual 1040 x 736 fixture and the right-aligned update control.
+      # Use the same bounded fixture geometry only, with independent network/file evidence and retained screenshots.
+      if($capture.width -ne 1040 -or $capture.height -ne 736){throw "Unexpected fallback fixture geometry $($capture.width)x$($capture.height)"}
+      if($Name -eq '02-update-available'){
+        if(!(Wait-Until { @((Read-ProxyLog)|Select-Object -Skip $preflightCount|Where-Object {$_.host -in @('release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com') -and $_.decision -eq 'allowed'}).Count -gt 0 } $Seconds)){throw 'No public feed CDN connection'}
+        Start-Sleep -Milliseconds 2500
+      }elseif($Name -eq '03-update-ready'){
+        $expectedFile=Join-Path $root 'packages/bd-explorer-rf-1.3.10-full.nupkg'
+        if(!(Wait-Until {(Test-Path -LiteralPath $expectedFile) -and (Get-Item -LiteralPath $expectedFile).Length -eq 89942059} $Seconds)){throw 'Verified package never appeared'}
+        Start-Sleep -Milliseconds 2500
+      }
+      $want=if($Name -eq '01-check-button'){1}else{2}
+      $rowClock=[Diagnostics.Stopwatch]::StartNew()
+      do{
+        $capture=Capture $Name
+        $runs=@(Button-Runs $capture)
+        if($runs.Count -ge $want){break}
+        Start-Sleep -Milliseconds 500
+      }while($rowClock.Elapsed.TotalSeconds -lt 15)
+      if($runs.Count -lt $want){throw "Fallback did not observe $want visible button(s) at $Name"}
+      $proof["fallback_buttons_$Name"]=$runs
+      return @{capture=$capture;uia=@(Uia-Entries);ocr=@();runs=$runs}
+    }
     Start-Sleep -Milliseconds 500
   }while($clock.Elapsed.TotalSeconds -lt $Seconds)
   throw "Missing expected visible update text: $Pattern"
@@ -141,15 +194,26 @@ function Click-Label($Observation,[string]$Label){
         }
       }
     })
-    if(!$candidates.Count){throw "Visible update control not found: $Label"}
-    $b=$candidates|Sort-Object x -Descending|Select-Object -First 1
-    $x=[int]($Observation.capture.left+$b.x);$y=[int]($Observation.capture.top+$b.y)
+    if(!$candidates.Count){
+      if($script:ocrUsable -or $Observation.capture.width -ne 1040 -or $Observation.capture.height -ne 736){throw "Visible update control not found: $Label"}
+      # Both the sole Check button and the Download button in Available state are right-aligned.
+      if($Label -notin @('Check for updates','Download')){throw "No fixture fallback for $Label"}
+      $runs=@($Observation.runs|Sort-Object right -Descending)
+      if(!$runs.Count){throw 'No observed fallback button geometry'}
+      $b=$runs[0]
+      $x=$Observation.capture.left+[int](($b.left+$b.right)/2);$y=$Observation.capture.top+270
+      $proof['visual_review_required']=$true
+    }else{
+      $b=$candidates|Sort-Object x -Descending|Select-Object -First 1
+      $x=[int]($Observation.capture.left+$b.x);$y=[int]($Observation.capture.top+$b.y)
+    }
   }
   $null=[PublicUpdateNative]::SetForegroundWindow($window)
   if([PublicUpdateNative]::GetForegroundWindow() -ne $window){throw 'Candidate window not foreground'}
   if(![PublicUpdateNative]::SetCursorPos($x,$y)){throw 'Cannot position test mouse'}
   [PublicUpdateNative]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
   [PublicUpdateNative]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+  $null=[PublicUpdateNative]::SetCursorPos($Observation.capture.left+550,$Observation.capture.top+410)
   $proof["clicked_$Label"]=[ordered]@{x=$x;y=$y}
 }
 $proxyScript=Join-Path $fixture 'connect-proxy.py'

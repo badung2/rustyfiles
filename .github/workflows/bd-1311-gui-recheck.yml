@@ -1,0 +1,84 @@
+name: BD Explorer 1.3.11 retained candidate GUI recheck
+on:
+  push:
+    branches: [bd-1311-final-gui-recheck-20270102]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    name: Recheck ${{ matrix.scenario }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [public_update, context_menu]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify CI-only correction and parse test scripts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse 'HEAD^1')-cne'b9adef54cf020e3b7fe06f8b8448d54faec9dbad'){throw 'Unexpected recheck parent'}
+          $allowed=@('.github/workflows/bd-1311-gui-recheck.yml','scripts/ci/bd-rf-public-updater-smoke.ps1','scripts/ci/bd-rf-menu-layout-smoke.ps1','scripts/ci/bd-rf-menu-delay-fixture.cpp')
+          $changes=@(git diff --name-only 'HEAD^1' HEAD)
+          if(@($changes|Where-Object {$_ -notin $allowed}).Count){throw "Unexpected product modification: $changes"}
+          foreach($file in @('scripts/ci/bd-rf-public-updater-smoke.ps1','scripts/ci/bd-rf-menu-layout-smoke.ps1')){
+            $tokens=$null;$errors=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$errors)
+            if($errors.Count){$errors|Format-List|Out-String|Write-Host;throw "Parse failure: $file"}
+          }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bd-1311-unpublished-candidate
+          path: deliverable
+          github-token: ${{ github.token }}
+          run-id: 53263131431
+      - name: Assert the exact previously compiled candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $proof=Get-Content -LiteralPath deliverable/build-proof.json -Raw|ConvertFrom-Json
+          if($proof.source_commit-cne'06c0586ebf18e51821ba56ec968d3ab17aa50ef8' -or $proof.source_tree-cne'03defe47324ed782238b4af805ff2aab93d0037d' -or $proof.ci_commit-cne'b9adef54cf020e3b7fe06f8b8448d54faec9dbad'){throw 'Wrong candidate identity'}
+          foreach($asset in @(@{name='BD-Explorer-1.3.11-x64-Setup.exe';size=97467378;sha='122da9d7ffc14388236ebbb2d5c989ea83537a0e8a3ca2a0ef970bac15ce4441'},@{name='bd-explorer-rf-1.3.11-full.nupkg';size=89914866;sha='a1c2ad7f5140139627ad61a14bdaee91d0ab575840bcc45fa4a4fe2aad1f8685'},@{name='releases.win.json';size=264;sha='bcb86d09eaa55f69734981cc6f0a4370965d055adb6c385f56419a1d55b26fc1'})){
+            $path=Join-Path deliverable $asset.name
+            if((Get-Item -LiteralPath $path).Length-ne$asset.size -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()-cne$asset.sha){throw "Retained artifact mismatch: $($asset.name)"}
+          }
+      - name: Public updater check and download while REST is blocked
+        if: matrix.scenario == 'public_update'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $pkg=(Resolve-Path -LiteralPath deliverable/bd-explorer-rf-1.3.11-full.nupkg).Path
+          $out=(New-Item -ItemType Directory -Path public-updater-proof -Force).FullName
+          & pwsh -STA -NoProfile -File scripts/ci/bd-rf-public-updater-smoke.ps1 -PackagePath $pkg -OutputDirectory $out
+          $json=Join-Path $out 'public-updater-proof.json'
+          if($LASTEXITCODE -or !(Test-Path -LiteralPath $json) -or !(Get-Content -LiteralPath $json -Raw|ConvertFrom-Json).pass){throw 'Public updater GUI proof failed'}
+      - name: Fresh Setup and context menu cold/warm fixed viewport
+        if: matrix.scenario == 'context_menu'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./scripts/ci/bd-rf-1311-smoke.ps1 -Scenario fresh
+          $target=Join-Path $env:LOCALAPPDATA 'bd-explorer-rf'
+          $out=(New-Item -ItemType Directory -Path context-menu-proof -Force).FullName
+          & pwsh -STA -NoProfile -File scripts/ci/bd-rf-menu-layout-smoke.ps1 -Target $target -Fixture $env:RUNNER_TEMP -OutputDirectory $out
+          $json=Join-Path $out 'menu-layout-proof.json'
+          if($LASTEXITCODE -or !(Test-Path -LiteralPath $json) -or !(Get-Content -LiteralPath $json -Raw|ConvertFrom-Json).pass){throw 'Context menu GUI proof failed'}
+      - name: Keep retained candidate proof
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-1311-recheck-${{ matrix.scenario }}-proof
+          path: |
+            deliverable/build-proof.json
+            public-updater-proof/
+            context-menu-proof/
+            ${{ runner.temp }}/bd-setup.log
+          if-no-files-found: error
+          retention-days: 7
