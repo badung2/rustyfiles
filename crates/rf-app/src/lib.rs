@@ -916,6 +916,10 @@ fn open_main_window_handle(
         Ok((handle, ws)) => {
             // This fork uses manual release updates; do not offer upstream release notes automatically.
             app_icon::on_window_opened(cx);
+            #[cfg(windows)]
+            let _ = handle.update(cx, |_, window, _| {
+                window.on_next_frame(|_, cx| workspace::prewarm_argus(cx));
+            });
             Some((handle, ws))
         }
         Err(e) => {
@@ -2299,8 +2303,11 @@ pub fn main() {
                 installer::count_start(cx);
                 donate::refresh();
                 start_mark("opening the window");
-                let start = if win_e {
-                    workspace::win_e_folder(workspace::WIN_E_ARG, cx.global::<settings::Settings>()).or(start)
+                let prefs = cx.global::<settings::Settings>();
+                let start = if win_e && prefs.open_home_on_reopen {
+                    Some(Location::Home)
+                } else if win_e {
+                    workspace::win_e_folder(workspace::WIN_E_ARG, prefs).or(start)
                 } else if explicit_this_pc {
                     start
                 } else {

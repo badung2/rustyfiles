@@ -1429,6 +1429,8 @@ pub struct Settings {
     pub preview_narrow_mode: NarrowPreviewMode,
     pub renderer: RendererPref,
     pub restore_session: bool,
+    /// Open Home on an untargeted reopen instead of using the startup preference.
+    pub open_home_on_reopen: bool,
     /// Last session's tab locations ("" = Home).
     pub session_tabs: Vec<String>,
     pub session_active: usize,
@@ -3022,6 +3024,7 @@ impl Default for Settings {
             preview_height: rf_core::previewpane::BOTTOM_DEFAULT_H,
             preview_picture_height: None,
             restore_session: true,
+            open_home_on_reopen: false,
             session_tabs: Vec::new(),
             session_panes: Vec::new(),
             session_tab_marks: Vec::new(),
@@ -4586,6 +4589,22 @@ mod date_format_tests {
         let reloaded = Settings::parse_migrated(&saved).unwrap();
         assert_eq!(reloaded.date_format, DatePref::Application);
         assert!(reloaded.date_format_default_migrated);
+    }
+}
+
+#[cfg(test)]
+mod reopen_home_tests {
+    use super::Settings;
+
+    #[test]
+    fn old_settings_preserve_their_startup_choice_and_the_toggle_round_trips() {
+        let mut prefs = Settings::parse_migrated("startup = \"continue\"\n").unwrap();
+        assert!(!prefs.open_home_on_reopen);
+        prefs.open_home_on_reopen = true;
+        let written = toml::to_string(&prefs).unwrap();
+        let saved = Settings::parse_migrated(&written).unwrap();
+        assert!(saved.open_home_on_reopen);
+        assert_eq!(saved.startup, prefs.startup);
     }
 }
 

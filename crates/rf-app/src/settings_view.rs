@@ -3254,6 +3254,13 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("session-here", p, s.sessions_in_this_window, |s, v| s.sessions_in_this_window = v),
     ));
     v.push(section(p, t!("Açılışta")));
+    v.push(card(
+        p,
+        L::House,
+        t!("Yeniden açıldığında her zaman Ana Sayfa'yı aç"),
+        Some(t!("Tüm pencereler kapalıyken tekrar açınca Ana Sayfa gösterilir. Kapalıysa açılış tercihi kullanılır (varsayılan: son klasör). Belirli bir klasörü açma istekleri değişmez.")),
+        sw("open-home-on-reopen", p, s.open_home_on_reopen, |s, v| s.open_home_on_reopen = v),
+    ));
     v.push(expander(
         "startup",
         p,

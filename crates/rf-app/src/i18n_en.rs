@@ -1367,6 +1367,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Tarih biçimi", "Date format"),
     ("Uygulama: \"5 dakika önce\"; Sistem: 05.11.2026 13:45; Evrensel: 2026-11-05 13:45", "App: \"5 minutes ago\"; System: 05.11.2026 13:45; Universal: 2026-11-05 13:45"),
     ("Kaldığınız yerden devam edin", "Continue where you left off"),
+    ("Yeniden açıldığında her zaman Ana Sayfa'yı aç", "Always open Home when reopening"),
+    ("Tüm pencereler kapalıyken tekrar açınca Ana Sayfa gösterilir. Kapalıysa açılış tercihi kullanılır (varsayılan: son klasör). Belirli bir klasörü açma istekleri değişmez.", "After all windows are closed, reopen to Home. Turn off to use the startup preference (last folder by default). Opening a specific folder is unchanged."),
     ("Yeni sekme aç", "Open a new tab"),
     ("Belirli sayfaları aç", "Open specific pages"),
     ("rustyfiles açılınca", "When BD Explorer opens"),

@@ -2333,6 +2333,13 @@ pub(crate) fn hide_all_windows(cx: &mut App) {
 }
 
 #[cfg(windows)]
+pub(crate) fn prewarm_argus(cx: &mut App) {
+    if !crate::background::quitting() {
+        argus_tab::prewarm(cx);
+    }
+}
+
+#[cfg(windows)]
 pub(crate) fn stop_argus(cx: &mut App) {
     argus_tab::stop(cx);
 }
@@ -2510,13 +2517,11 @@ pub(crate) fn show_in_quick_look(path: PathBuf, size: u64) {
 }
 
 /// Whether any non-picker main browser window is currently open.
-pub(crate) fn has_browser_window(cx: &App) -> bool {
-    let open = cx.windows();
-    cx.try_global::<OpenWorkspaces>().is_some_and(|g| {
-        g.0.iter().any(|(h, ws)| {
-            ws.upgrade().is_some_and(|w| w.read(cx).picker.is_none())
-                && open.iter().any(|w| w.window_id() == h.window_id())
-        })
+pub(crate) fn has_browser_window(cx: &mut App) -> bool {
+    let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+    list.into_iter().any(|(h, ws)| {
+        ws.upgrade().is_some_and(|w| w.read(cx).picker.is_none())
+            && h.update(cx, |_, window, _| !going_away(crate::look::window::hwnd_of(window))).unwrap_or(false)
     })
 }
 
@@ -2652,6 +2657,11 @@ pub(crate) fn startup_folder(prefs: &crate::settings::Settings) -> Option<PathBu
     verify_local_folder(&p).then_some(p)
 }
 
+/// The setting applies to actual reopen requests, not to explicit paths or a window already open.
+fn reopen_to_home_for(msg: &str, has_browser_window: bool, prefs: &crate::settings::Settings) -> bool {
+    prefs.open_home_on_reopen && !has_browser_window && matches!(msg.trim(), "" | WIN_E_ARG)
+}
+
 /// Chooses how a new window opens using an already-checked startup folder flag (no filesystem I/O).
 fn launch_window_start_with(
     msg: &str,
@@ -2660,6 +2670,9 @@ fn launch_window_start_with(
     prefs: &crate::settings::Settings,
     has_startup_folder: bool,
 ) -> WindowStart {
+    if reopen_to_home_for(msg, has_browser_window, prefs) {
+        return WindowStart::At(Location::Home);
+    }
     if !has_browser_window {
         if msg.trim().is_empty() {
             return WindowStart::Default;
@@ -2866,6 +2879,10 @@ fn route_ipc_step(msg: String, cx: &mut App) -> RouteStep {
         crate::shell::desktop::open::mark("main: the open window was brought forward, no tab");
         return RouteStep::Done(true);
     }
+    if reopen_to_home_for(&msg, false, cx.global::<crate::settings::Settings>()) && !has_browser_window(cx) {
+        // A launch to Home need not probe the configured startup folder (it may be offline).
+        return RouteStep::Done(crate::open_main_window_in_front_with_start(WindowStart::At(Location::Home), None, cx).is_some());
+    }
     if needs_startup_folder_check(&msg)
         && let Some(candidate) = startup_folder_candidate(cx.global::<crate::settings::Settings>())
     {
@@ -2937,7 +2954,8 @@ fn route_ipc_with_startup_folder(msg: String, ours: bool, startup_dir: Option<Pa
         }
     }
     *START_SELECT.lock().unwrap() = select;
-    let start = launch_window_start_with(&msg, has_browser_window(cx), loc, cx.global::<crate::settings::Settings>(), startup_dir.is_some());
+    let already_open = has_browser_window(cx);
+    let start = launch_window_start_with(&msg, already_open, loc, cx.global::<crate::settings::Settings>(), startup_dir.is_some());
     // (a new window comes to the front the same way: issue 379)
     let made = crate::open_main_window_in_front_with_start(start, None, cx).is_some();
     crate::shell::desktop::open::mark("main: a new window was made for the place");
@@ -3864,6 +3882,7 @@ impl Workspace {
                 let a = named.active.min(this.tabs.len() - 1);
                 this.activate(a, window, cx);
             }
+            (None, None) if prefs.open_home_on_reopen => this.open_tab(Location::Home, window, cx),
             (None, None) if prefs.startup == crate::settings::StartupPref::Continue && !prefs.session_tabs.is_empty() => {
                 this.append_session_tabs(&prefs.session_tabs, &prefs.session_panes, window, cx);
                 this.apply_marks(0, &prefs.session_tab_marks);
@@ -16706,6 +16725,23 @@ mod launch_tests {
         assert_eq!(launch_window_start("", false, Location::Home, &prefs), WindowStart::Default);
         assert_eq!(launch_window_start("  ", false, Location::Home, &prefs), WindowStart::Default);
         assert_eq!(launch_window_start("", true, Location::Home, &prefs), WindowStart::At(Location::Home));
+    }
+
+    #[test]
+    fn reopen_home_overrides_only_an_untargeted_open_with_no_window() {
+        use super::{WIN_E_ARG, WindowStart, launch_window_start_with};
+        let prefs = crate::settings::Settings {
+            open_home_on_reopen: true,
+            session_tabs: vec![r"C:\Saved".into()],
+            ..Default::default()
+        };
+        let target = Location::this_pc();
+        let home = WindowStart::At(Location::Home);
+        assert_eq!(launch_window_start_with("", false, target.clone(), &prefs, true), home);
+        assert_eq!(launch_window_start_with(WIN_E_ARG, false, target.clone(), &prefs, true), home);
+        assert_eq!(launch_window_start_with(WIN_E_ARG, true, target.clone(), &prefs, true), WindowStart::At(target));
+        let path = Location::Path(PathBuf::from(r"C:\Requested"));
+        assert_eq!(launch_window_start_with(r"C:\Requested", false, path.clone(), &prefs, true), WindowStart::At(path));
     }
 
     #[test]

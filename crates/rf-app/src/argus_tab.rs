@@ -220,6 +220,18 @@ pub(super) fn view(cx: &mut App) -> Entity<ArgusView> {
     view
 }
 
+// Start only after the Explorer window's first frame; the user's first click can start it sooner.
+pub(super) fn prewarm(cx: &mut App) {
+    view(cx).update(cx, |view, cx| {
+        if view.warmup_scheduled { return; }
+        view.warmup_scheduled = true;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let _ = weak.update(cx, |view, cx| view.begin_if_needed(cx));
+        }).detach();
+    });
+}
+
 pub(super) fn park_for(window: &Window, cx: &mut App) {
     let parent = HWND(crate::look::window::hwnd_of(window) as *mut _);
     if let Some(view) = cx.try_global::<ArgusHost>().map(|host| host.0.clone()) {
@@ -236,6 +248,7 @@ pub(super) fn stop(cx: &mut App) {
 #[derive(Default)]
 pub(super) struct ArgusView {
     gate: Arc<LaunchGate>,
+    warmup_scheduled: bool,
     starting: bool,
     error: Option<io::ErrorKind>,
     guest: Option<OwnedArgus>,
@@ -416,7 +429,10 @@ impl ArgusView {
         self.visible = false;
     }
 
-    fn begin(&mut self, cx: &mut Context<Self>) {
+    fn begin_if_needed(&mut self, cx: &mut Context<Self>) {
+        if self.gate.cancelled() || self.guest.is_some() || self.starting || self.error.is_some() {
+            return;
+        }
         self.starting = true;
         let gate = self.gate.clone();
         cx.spawn(async move |weak, cx| {
@@ -681,10 +697,8 @@ impl Drop for ArgusView {
 impl Render for ArgusView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = crate::theme::Palette::for_window(window);
-        if self.target == Some(HWND(crate::look::window::hwnd_of(window) as *mut _))
-            && self.guest.is_none() && !self.starting && self.error.is_none()
-        {
-            self.begin(cx);
+        if self.target == Some(HWND(crate::look::window::hwnd_of(window) as *mut _)) {
+            self.begin_if_needed(cx);
         }
         let place = cx.entity().downgrade();
         let host = canvas(
