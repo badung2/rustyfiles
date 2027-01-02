@@ -270,10 +270,26 @@ function Properties-FromBottom([IntPtr]$Main,[string]$Caption,[string]$Title,[st
     [NativeProof]::mouse_event(0x0800,0,0,4294966576,[UIntPtr]::Zero)
     Start-Sleep -Milliseconds 350
   }
-  $null=Capture-Pixels $menu "$Name-menu"
-  $x=[int]($r.Left+($r.Right-$r.Left)*0.42)
-  $y=[int]($r.Bottom-21*$dpi)
-  $proof.phases[$Name]=@{popup=Format-Hwnd $menu;bounds=@($r.Left,$r.Top,$r.Right,$r.Bottom);click=@($x,$y);wait_ms=$SettlingMs}
+  # A late Shell result can rebuild/resize the popup between measuring it
+  # and saving a screenshot. Use the actually captured geometry, then
+  # recheck before clicking so the test never hits the old popup position.
+  $b=$null
+  for($attempt=0;$attempt -lt 5;$attempt++){
+    $menu=Popup-For $Main
+    if($menu -eq [IntPtr]::Zero){throw 'Menu lost foreground while settling'}
+    try { $capture=Capture-Pixels $menu "$Name-menu" } catch { Start-Sleep -Milliseconds 90; continue }
+    $now=New-Object NativeProof+Rect
+    if((Popup-For $Main) -eq $menu -and [NativeProof]::GetWindowRect($menu,[ref]$now)){
+      $b=$capture.bounds
+      if($b[0] -eq $now.Left -and $b[1] -eq $now.Top -and ($b[0]+$b[2]) -eq $now.Right -and ($b[1]+$b[3]) -eq $now.Bottom){break}
+    }
+    $b=$null
+    Start-Sleep -Milliseconds 120
+  }
+  if(!$b){throw 'No stable rendered popup bounds before clicking Properties'}
+  $x=[int]($b[0]+$b[2]*0.42)
+  $y=[int]($b[1]+$b[3]-21*$dpi)
+  $proof.phases[$Name]=@{popup=Format-Hwnd $menu;bounds=$b;click=@($x,$y);wait_ms=$SettlingMs}
   $null=[NativeProof]::SetCursorPos($x,$y)
   [NativeProof]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
   [NativeProof]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
