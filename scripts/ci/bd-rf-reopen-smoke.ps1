@@ -262,35 +262,50 @@ function Last-Window-Closed([IntPtr]$Root,[int]$HostId){
   Close-Exact $Root
   return Wait-Condition { ![NativeProof]::IsWindow($Root) -and @(Get-BDApps|Where-Object Id -eq $HostId).Count -eq 1 } 15
 }
-function Toggle-From-Settings([IntPtr]$Root,[string]$OldText){
-  $null=Focus-Owner $Root
-  $label='^Always open Home when reopening$'
-  $title=$null
-  # Page opens at its top. Its settings viewport can be smaller than the opening section.
-  for($i=0;$i -lt 11;$i++){
-    $title=Find-El $Root $label
-    if($title){break}
-    $r=New-Object NativeProof+Rect
-    $null=[NativeProof]::GetWindowRect($Root,[ref]$r)
-    $null=[NativeProof]::SetCursorPos([int]($r.Left+($r.Right-$r.Left)*0.72),[int]($r.Top+($r.Bottom-$r.Top)*0.69))
-    [NativeProof]::mouse_event(0x0800,0,0,4294967056,[UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 330
-  }
-  if(!$title){Capture-Owner $Root 'missing-reopen-setting'}
-  Check 'toggle_visible' ($null -ne $title)
-  $b=$title.Current.BoundingRectangle
+function Toggle-From-Settings([IntPtr]$Root){
+  if(!(Focus-Owner $Root)){throw 'Could not focus the real settings window'}
+  # The deep link paints a blue wash only on this exact setting. Settings cards
+  # are not named in GPUI's UIA tree, so use the rendered highlight and real mouse.
+  Capture-Owner $Root 'reopen-switch-before-click'
+  $bmp=[Drawing.Bitmap]::FromFile((Join-Path $OutputDirectory 'reopen-switch-before-click.png'))
   $dpi=[NativeProof]::GetDpiForWindow($Root)/96
-  $states=@(Elements $Root|Where-Object {
-    try {
-      $c=$_.Current
-      $cb=$c.BoundingRectangle
-      !$c.IsOffscreen -and $c.Name -ceq $OldText -and $cb.X -gt $b.X -and [math]::Abs(($cb.Y+$cb.Height/2)-($b.Y+$b.Height/2)) -lt (36*$dpi)
-    }catch{$false}
-  }|Sort-Object { [math]::Abs($_.Current.BoundingRectangle.Y-$b.Y) })
-  if(!$states.Count){Capture-Owner $Root 'reopen-setting-missing-off'}
-  Check 'toggle_has_off_state' ($states.Count -ge 1)
-  $state=$states[0].Current.BoundingRectangle
-  $null=[NativeProof]::SetCursorPos([int]($state.Right+32*$dpi),[int]($state.Y+$state.Height/2))
+  $top=-1;$bottom=-1;$bandTop=-1;$bandLast=-1
+  try{
+    $x0=[int]($bmp.Width*0.52)
+    $x1=[int]($bmp.Width-55*$dpi)
+    $samples=[math]::Floor(($x1-$x0)/7)+1
+    for($y=[int](85*$dpi);$y -lt $bmp.Height;$y++){
+      $hits=0
+      for($x=$x0;$x -le $x1;$x+=7){
+        $c=$bmp.GetPixel($x,$y)
+        if($c.R -gt 100 -and ($c.B-$c.R) -ge 22 -and ($c.G-$c.R) -ge 10){$hits++}
+      }
+      if($hits -ge $samples*0.45){
+        if($bandTop -lt 0){$bandTop=$y}
+        $bandLast=$y
+      }elseif($bandTop -ge 0 -and ($y-$bandLast) -gt 7*$dpi){
+        if($bandLast-$bandTop -gt $bottom-$top){$top=$bandTop;$bottom=$bandLast}
+        $bandTop=-1
+      }
+    }
+    Check 'toggle_visible' ($top -ge 0 -and ($bottom-$top) -ge 55*$dpi -and ($bottom-$top) -le 145*$dpi)
+    $center=[int](($top+$bottom)/2)
+    $edge=-1
+    for($x=$bmp.Width-6;$x -gt $x1-12;$x--){
+      $c=$bmp.GetPixel($x,$center)
+      if($c.R -gt 100 -and ($c.B-$c.R) -ge 22 -and ($c.G-$c.R) -ge 10){$edge=$x;break}
+    }
+    if($edge -lt 0){throw 'Cannot locate the right edge of the marked setting'}
+    $rect=New-Object NativeProof+Rect
+    if(![NativeProof]::GetWindowRect($Root,[ref]$rect)){throw 'Settings window moved away'}
+    $screen=[System.Windows.Forms.SystemInformation]::VirtualScreen
+    $originX=[math]::Max($rect.Left,$screen.Left)
+    $originY=[math]::Max($rect.Top,$screen.Top)
+    $clickX=[int]($originX+$edge-36*$dpi)
+    $clickY=[int]($originY+$center)
+    $proof.toggle_click=@{x=$clickX;y=$clickY;band=@($top,$bottom);edge=$edge;dpi=$dpi}
+  }finally{$bmp.Dispose()}
+  $null=[NativeProof]::SetCursorPos($clickX,$clickY)
   [NativeProof]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
   [NativeProof]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
   Check 'toggle_saved_from_gui' (Wait-Condition { (Get-Content -LiteralPath $settings -Raw) -match '(?m)^open_home_on_reopen = true$' } 12)
@@ -304,7 +319,7 @@ try {
   'explicit launch path' | Set-Content -LiteralPath (Join-Path $b 'explicit-folder-proof.txt')
   $stamp=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   @(
-    'language = "en"', 'theme = "light"', 'run_in_background = true', 'hide_tray_icon = true',
+    'language = "en"', 'theme = "light"', 'animations = "off"', 'run_in_background = true', 'hide_tray_icon = true',
     'name_index = false', 'catch_explorer_windows = false', 'state_api = true', 'startup = "continue"',
     'restore_session = true', 'reuse_window_on_launch = true', 'pages_in_new_tab = true',
     'quick_setup_closed = true', 'tips_off = true', "first_start_ms = $stamp", 'tips_done = ["background"]'
@@ -342,8 +357,7 @@ try {
   $null=Launch '--settings=tabs/opening#open_home_on_reopen'
   Check 'settings_opened' (Wait-Condition {On-Page 'settings'} 15)
   Start-Sleep -Milliseconds 650
-  Capture-Owner $w.root 'reopen-setting-deep-link-before'
-  Toggle-From-Settings $w.root 'Off'
+  Toggle-From-Settings $w.root
   Check 'closing_enabled_keeps_host' (Last-Window-Closed $w.root $id)
   $null=Launch
   $w=Get-Main
