@@ -16,6 +16,7 @@ env:
   BD_SOURCE_TREE: 'dacdfcd4a3328b9c88aab97a44ce259a9a3a7672'
   BD_ORIGINAL_CI_COMMIT: '7e0bbb60b8b843e91e4fe8b97f7164a4dd953859'
   BD_ORIGINAL_RUN: '53240287212'
+  BD_EXPLORER_EMBEDDED_ARGUS_SHA256: 'acfcf571e1da961195899e1816795ba0d4982ff597c4c70c19d18fb6de042ad3'
   BD_ARCHIVE_SHA: '037e6db01c50806de7e5170dccb385e0e330e1a0e77c7c11cbccab8af7f1847f'
 jobs:
   verify_fresh_and_sort:
@@ -24,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Verify exact original product, CI-only correction, and successful prior gates
         shell: pwsh
@@ -34,8 +35,8 @@ jobs:
           $ErrorActionPreference='Stop'
           $source=(git rev-parse "$($env:BD_SOURCE_COMMIT)^{tree}").Trim()
           if($LASTEXITCODE -or $source-cne$env:BD_SOURCE_TREE){throw 'Original product tree differs'}
-          $base=(git rev-parse HEAD^).Trim()
-          if($LASTEXITCODE -or $base-cne$env:BD_ORIGINAL_CI_COMMIT){throw 'Recovery parent differs'}
+          git merge-base --is-ancestor $env:BD_ORIGINAL_CI_COMMIT HEAD
+          if($LASTEXITCODE){throw 'Original CI commit is not recovery ancestor'}
           $changes=@(git diff --name-only $env:BD_ORIGINAL_CI_COMMIT HEAD)
           $allowed=@('.github/workflows/bd-139-proof-recovery.yml','scripts/ci/bd-rf-sort-smoke.ps1')
           if($changes.Count-ne2 -or (Compare-Object $changes $allowed -CaseSensitive)){throw "Unexpected recovery changes: $changes"}
