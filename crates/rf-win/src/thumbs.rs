@@ -516,10 +516,11 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
 }
 
 /// Retrieve Windows' own stock folder artwork at the requested size; never inspect a user's folder.
-/// Look up its current system resource rather than assuming any DLL path/index or shipping an OS bitmap.
-fn stock_folder_icon(id: windows::Win32::UI::Shell::SHSTOCKICONID, size: u32) -> Option<Bgra> {
+/// Look up its current system resource on a worker rather than assuming a DLL path/index or shipping an OS bitmap.
+pub fn stock_folder_icon(expanded: bool, size: u32) -> Option<Bgra> {
     use std::os::windows::ffi::OsStringExt;
-    use windows::Win32::UI::Shell::{SHGSI_ICONLOCATION, SHGetStockIconInfo, SHSTOCKICONINFO};
+    use windows::Win32::UI::Shell::{SHGSI_ICONLOCATION, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_FOLDER, SIID_FOLDEROPEN};
+    let id = if expanded { SIID_FOLDEROPEN } else { SIID_FOLDER };
     ensure_com();
     let mut info = SHSTOCKICONINFO { cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
     // SAFETY: the structure is initialised with the documented size; ICONLOCATION does not allocate a HICON.
@@ -1546,7 +1547,7 @@ fn make_or_read_with_cache(
     disk_key: impl FnOnce(&Path, u32, u32, u8) -> Option<(Arc<crate::thumb_disk::Store>, crate::thumb_disk::Key)>,
 ) -> Option<Arc<Bgra>> {
     if req.open_folder {
-        return stock_folder_icon(windows::Win32::UI::Shell::SIID_FOLDEROPEN, req.size).map(Arc::new);
+        return stock_folder_icon(true, req.size).map(Arc::new);
     }
     if req.plain_folder && req.path.is_dir() {
         return get_image(&req.path, req.size, Kind::Icon).ok().map(|b| Arc::new(fit_to(b, kept_px(req.size, req.fit))));
@@ -2454,13 +2455,12 @@ mod tests {
     /// The expanded branch's request must use a different Windows stock bitmap, not a file-list icon or a disk-cache entry.
     #[test]
     fn native_open_folder_has_distinct_artwork_at_sidebar_sizes() {
-        use windows::Win32::UI::Shell::SIID_FOLDER;
         for size in [16, 24, 32] {
             let request = Request::open_folder_icon(1, size);
             assert!(request.path.as_os_str().is_empty());
             let open = make_or_read_with_cache(&request, |_, _, _, _| panic!("stock icon must not use the disk cache"))
                 .expect("Windows open-folder stock icon");
-            let closed = stock_folder_icon(SIID_FOLDER, size).expect("Windows closed-folder stock icon");
+            let closed = stock_folder_icon(false, size).expect("Windows closed-folder stock icon");
             assert_eq!((open.width, open.height), (size, size));
             assert!(open.data.chunks_exact(4).any(|pixel| pixel[3] > 0));
             assert!(open.data != closed.data, "Windows returned identical open and closed stock folder artwork at {size}px");

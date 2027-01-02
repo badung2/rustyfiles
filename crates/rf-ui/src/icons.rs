@@ -6,6 +6,11 @@ use gpui::{
     TransformationMatrix, Window, radians, size, svg,
 };
 
+#[cfg(windows)]
+use std::sync::Arc;
+#[cfg(windows)]
+use gpui::RenderImage;
+
 use crate::tokens::{icon, motion};
 
 macro_rules! icons {
@@ -382,11 +387,44 @@ impl IconName {
     }
 }
 
+#[cfg(windows)]
+struct NativeFolderIcons([Vec<(u32, Arc<RenderImage>)>; 2]);
+
+#[cfg(windows)]
+impl gpui::Global for NativeFolderIcons {}
+
+/// Install Windows' folder bitmaps (closed, open), sorted by device-pixel size, for all ordinary folder glyphs.
+#[cfg(windows)]
+pub fn set_native_folder_icons(cx: &mut App, pictures: [Vec<(u32, Arc<RenderImage>)>; 2]) {
+    cx.set_global(NativeFolderIcons(pictures));
+    cx.refresh_windows();
+}
+
+#[cfg(any(windows, test))]
+fn native_folder_slot(name: IconName) -> Option<usize> {
+    match name {
+        IconName::Folder => Some(0),
+        IconName::FolderOpen => Some(1),
+        _ => None,
+    }
+}
+
 fn paint_icon(name: IconName, bounds: Bounds<Pixels>, transform: TransformationMatrix, tint: Hsla, window: &mut Window, cx: &mut App) {
     if tint.a == 0. || bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
         return;
     }
-    // A failed atlas upload can leave the slot empty for this frame. Keep painting the row.
+    #[cfg(windows)]
+    if let Some(slot) = native_folder_slot(name)
+        && let Some(folders) = cx.try_global::<NativeFolderIcons>()
+    {
+        let need = (f32::from(bounds.size.width) * window.scale_factor()).ceil() as u32;
+        let icons = &folders.0[slot];
+        if let Some((_, picture)) = icons.iter().find(|(size, _)| *size >= need).or_else(|| icons.last()) {
+            let _ = window.paint_image(bounds, bounds, Default::default(), picture.clone(), 0, false);
+            return;
+        }
+    }
+    // Keep the vector fallback on Linux or if the native picture is not available.
     let _ = window.paint_svg(bounds, name.shared_path(), None, transform, tint, cx);
 }
 
@@ -493,6 +531,18 @@ mod tests {
     use crate::IconAssets;
     use gpui::{AssetSource, blue, point, px, red, rems};
     use std::borrow::Cow;
+
+    #[test]
+    fn only_the_plain_closed_and_open_folder_symbols_use_native_bitmaps() {
+        for &name in NAMES {
+            let expected = match name {
+                IconName::Folder => Some(0),
+                IconName::FolderOpen => Some(1),
+                _ => None,
+            };
+            assert_eq!(native_folder_slot(name), expected, "{}", name.path());
+        }
+    }
 
     #[test]
     fn each_name_loads_its_own_embedded_svg() {

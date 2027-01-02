@@ -26,6 +26,8 @@ pub mod winapi;
 pub use assets::IconAssets;
 pub use gpui::prelude::FluentBuilder;
 pub use icons::{Icon, IconName, LoadingIcon};
+#[cfg(windows)]
+pub use icons::set_native_folder_icons;
 pub use init::{Interface, init};
 pub use layout::{h_flex, v_flex};
 pub use theme::Theme;

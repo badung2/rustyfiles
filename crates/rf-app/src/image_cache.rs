@@ -374,6 +374,24 @@ pub(crate) fn to_render_image(b: &Bgra) -> Option<Arc<RenderImage>> {
     render_pixels(b.width, b.height, b.data.clone())
 }
 
+/// Prepare shared menu, tab and placeholder artwork without waiting on the UI thread or on a folder path.
+#[cfg(windows)]
+pub(crate) fn prewarm_stock_folder_icons(cx: &mut App) {
+    let work = cx.background_spawn(async {
+        const SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 96];
+        [false, true].map(|expanded| {
+            SIZES.into_iter().filter_map(|size| {
+                let b = rf_win::thumbs::stock_folder_icon(expanded, size)?;
+                Some((size, render_pixels(b.width, b.height, b.data)?))
+            }).collect::<Vec<_>>()
+        })
+    });
+    cx.spawn(async move |cx| {
+        let pictures = work.await;
+        cx.update(|cx| rf_ui::set_native_folder_icons(cx, pictures));
+    }).detach();
+}
+
 /// The longer side up to which a picture is taken for pixel art, px (issue 3539: "small textures ranging from 16×16 to 128×128").
 const SHARP_MAX: u32 = 128;
 
