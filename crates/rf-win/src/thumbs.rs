@@ -515,22 +515,31 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     }
 }
 
-/// Retrieve Windows' own stock folder artwork at the requested size; never inspect a user's folder.
-/// Look up its current system resource on a worker rather than assuming a DLL path/index or shipping an OS bitmap.
+/// Retrieve Windows' own stock folder artwork on a worker; never inspect a user's folder.
+/// Use its HICON directly: the location/resource extraction and shared system image list can return
+/// identical artwork for SIID_FOLDER and SIID_FOLDEROPEN, even though their stock HICONs differ.
 pub fn stock_folder_icon(expanded: bool, size: u32) -> Option<Bgra> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows::Win32::UI::Shell::{SHGSI_ICONLOCATION, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_FOLDER, SIID_FOLDEROPEN};
+    use windows::Win32::UI::Shell::{
+        SHGSI_ICON, SHGSI_SMALLICON, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_FOLDER, SIID_FOLDEROPEN,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
+
     let id = if expanded { SIID_FOLDEROPEN } else { SIID_FOLDER };
+    let flags = if size <= 16 { SHGSI_ICON | SHGSI_SMALLICON } else { SHGSI_ICON };
     ensure_com();
-    let mut info = SHSTOCKICONINFO { cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
-    // SAFETY: the structure is initialised with the documented size; ICONLOCATION does not allocate a HICON.
-    unsafe { SHGetStockIconInfo(id, SHGSI_ICONLOCATION, &mut info) }.ok()?;
-    let end = info.szPath.iter().position(|&c| c == 0).unwrap_or(info.szPath.len());
-    if end == 0 {
+    let mut info = SHSTOCKICONINFO {
+        cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the structure has its documented size; SHGSI_ICON returns an owned HICON.
+    unsafe { SHGetStockIconInfo(id, flags, &mut info) }.ok()?;
+    if info.hIcon.is_invalid() {
         return None;
     }
-    let path = PathBuf::from(std::ffi::OsString::from_wide(&info.szPath[..end]));
-    crate::dock::iconload::extract_icon_file(&path, info.iIcon, icon_step(size)).map(|b| fit_to(b, size))
+    let image = crate::dock::icons::hicon_to_bgra(info.hIcon);
+    // SAFETY: the pixel conversion borrows the handle; we own and release it exactly once.
+    unsafe { let _ = DestroyIcon(info.hIcon); }
+    image.map(|b| fit_to(b, size))
 }
 
 /// The shell's picture for `path`: blocking, so only from a worker thread (see [`get_image`]).
