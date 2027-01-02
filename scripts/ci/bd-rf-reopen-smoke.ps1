@@ -311,7 +311,7 @@ function Toggle-From-Settings([IntPtr]$Root,[bool]$Enable=$true){
   [NativeProof]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
   [NativeProof]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
   $wanted=if($Enable){'true'}else{'false'}
-  $pattern="(?m)^open_home_on_reopen = $wanted$"
+  $pattern='(?m)^open_home_on_reopen = '+$wanted+'$'
   Check "toggle_saved_from_gui_$direction" (Wait-Condition { (Get-Content -LiteralPath $settings -Raw) -match $pattern } 12)
   Capture-Owner $Root "settings-home-toggle-$direction"
 }
@@ -387,29 +387,11 @@ try {
   # Switch the isolated fixture to Korean before the cold start and verify a
   # real click in the translated row can restore last-folder mode again.
   $cfg=Get-Content -LiteralPath $settings -Raw
-  $cfg -replace '(?m)^language = "[^"]+"
-}finally{
-  $proof|ConvertTo-Json -Depth 7|Set-Content -LiteralPath (Join-Path $OutputDirectory 'reopen-proof.json') -Encoding utf8NoBOM
-  $proof|ConvertTo-Json -Depth 7 -Compress|Write-Host
-  foreach($p in @(Get-BDApps)){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue}
-  $env:BD_EXPLORER_RF_CONFIG_DIR=$previousConfig
-  $env:RUSTYFILES_STATE_API=$previousState
-  $env:RUSTYFILES_MULTI_INSTANCE=$previousMulti
-}
-, 'language = "ko-KR"' | Set-Content -LiteralPath $settings -Encoding utf8NoBOM
+  $cfg -replace '(?m)^language = "[^"]+"$', 'language = "ko-KR"' | Set-Content -LiteralPath $settings -Encoding utf8NoBOM
   $null=Launch
   $w=Get-Main
   Check 'cold_reopen_home' ($w.pid -ne $id -and (Wait-Condition {On-Page 'home'} 15))
-  Check 'korean_ui_is_active' (Wait-Condition { [bool](Find-El $w.root '^작업 관리자
-}finally{
-  $proof|ConvertTo-Json -Depth 7|Set-Content -LiteralPath (Join-Path $OutputDirectory 'reopen-proof.json') -Encoding utf8NoBOM
-  $proof|ConvertTo-Json -Depth 7 -Compress|Write-Host
-  foreach($p in @(Get-BDApps)){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue}
-  $env:BD_EXPLORER_RF_CONFIG_DIR=$previousConfig
-  $env:RUSTYFILES_STATE_API=$previousState
-  $env:RUSTYFILES_MULTI_INSTANCE=$previousMulti
-}
- 'ControlType.ListItem') } 10)
+  Check 'korean_ui_is_active' (Wait-Condition { [bool](Find-El $w.root '^작업 관리자$' 'ControlType.ListItem') } 10)
   $null=Launch '--settings=tabs/opening#open_home_on_reopen'
   Check 'korean_settings_opened' (Wait-Condition {On-Page 'settings'} 15)
   Start-Sleep -Milliseconds 650
