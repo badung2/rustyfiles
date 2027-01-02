@@ -1,0 +1,110 @@
+name: BD Explorer 1.3.9 retained candidate sort verification
+# Verification-only retry: no Cargo, repacking, or publishing.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - bd-139-sort-proof-recovery-20270102
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: bd-rf-139-retained-sort-proof
+  cancel-in-progress: false
+env:
+  BD_SOURCE_COMMIT: 'fe643f91af782de78a77c20cfc0f85dcac1264e3'
+  BD_SOURCE_TREE: 'dacdfcd4a3328b9c88aab97a44ce259a9a3a7672'
+  BD_ORIGINAL_CI_COMMIT: '7e0bbb60b8b843e91e4fe8b97f7164a4dd953859'
+  BD_ORIGINAL_RUN: '53240287212'
+  BD_ARCHIVE_SHA: '037e6db01c50806de7e5170dccb385e0e330e1a0e77c7c11cbccab8af7f1847f'
+jobs:
+  verify_fresh_and_sort:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify exact original product, CI-only correction, and successful prior gates
+        shell: pwsh
+        env:
+          GH_TOKEN: '${{ github.token }}'
+        run: |
+          $ErrorActionPreference='Stop'
+          $source=(git rev-parse "$($env:BD_SOURCE_COMMIT)^{tree}").Trim()
+          if($LASTEXITCODE -or $source-cne$env:BD_SOURCE_TREE){throw 'Original product tree differs'}
+          $base=(git rev-parse HEAD^).Trim()
+          if($LASTEXITCODE -or $base-cne$env:BD_ORIGINAL_CI_COMMIT){throw 'Recovery parent differs'}
+          $changes=@(git diff --name-only $env:BD_ORIGINAL_CI_COMMIT HEAD)
+          $allowed=@('.github/workflows/bd-139-proof-recovery.yml','scripts/ci/bd-rf-sort-smoke.ps1')
+          if($changes.Count-ne2 -or (Compare-Object $changes $allowed -CaseSensitive)){throw "Unexpected recovery changes: $changes"}
+          $tokens=$null;$errors=$null
+          $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/ci/bd-rf-sort-smoke.ps1').Path,[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Corrected sort script parse failure'}
+          $headers=@{Authorization="Bearer $($env:GH_TOKEN)";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          $api='https://api.github.com/repos/badung2/rustyfiles/actions'
+          $run=Invoke-RestMethod "$api/runs/$($env:BD_ORIGINAL_RUN)" -Headers $headers
+          if($run.head_sha-cne$env:BD_ORIGINAL_CI_COMMIT -or $run.status-cne'completed'){throw 'Original workflow identity differs or not complete'}
+          $jobs=(Invoke-RestMethod "$api/runs/$($env:BD_ORIGINAL_RUN)/jobs?per_page=100" -Headers $headers).jobs
+          $expected=@{'preflight'=164873720637; 'tests'=164873934388; 'compile'=164873934463; 'package'=164878145604; 'Verify native_update'=164878561632; 'Verify setup_upgrade'=164878561636}
+          foreach($name in $expected.Keys){
+            $match=@($jobs|Where-Object{$_.name-ceq$name -and $_.id-eq$expected[$name] -and $_.conclusion-ceq'success'})
+            if($match.Count-ne1){throw "Missing exact original successful gate: $name"}
+          }
+          $artifact=Invoke-RestMethod "$api/artifacts/18441504311" -Headers $headers
+          if($artifact.expired -or $artifact.workflow_run.id-ne[int64]$env:BD_ORIGINAL_RUN -or $artifact.workflow_run.head_sha-cne$env:BD_ORIGINAL_CI_COMMIT -or $artifact.digest-cne"sha256:$($env:BD_ARCHIVE_SHA)" -or $artifact.size_in_bytes-ne209656797){throw 'Original candidate artifact identity differs'}
+          $original=[ordered]@{run=$env:BD_ORIGINAL_RUN;ci_commit=$env:BD_ORIGINAL_CI_COMMIT;source_commit=$env:BD_SOURCE_COMMIT;source_tree=$source;artifact_id=$artifact.id;artifact_digest=$artifact.digest;successful_gates=$expected;recovery_commit=$env:GITHUB_SHA}
+          $original|ConvertTo-Json -Depth 6|Set-Content original-successful-gates.json -Encoding utf8NoBOM
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: '18441504311'
+          run-id: '53240287212'
+          github-token: '${{ github.token }}'
+          repository: badung2/rustyfiles
+          path: retained
+          merge-multiple: true
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Verify unchanged candidate archive and package/feed hashes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $zips=@(Get-ChildItem retained -Recurse -File -Filter '*.zip')
+          if($zips.Count-ne1){throw 'Exactly one retained archive required'}
+          if($zips[0].Length-ne209656797 -or (Get-FileHash $zips[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()-cne$env:BD_ARCHIVE_SHA){throw 'Candidate ZIP bytes differ'}
+          Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath deliverable
+          $p=Get-Content deliverable/build-proof.json -Raw|ConvertFrom-Json -AsHashtable
+          if($p.source_commit-cne$env:BD_SOURCE_COMMIT -or $p.source_tree-cne$env:BD_SOURCE_TREE -or $p.ci_commit-cne$env:BD_ORIGINAL_CI_COMMIT -or $p.version-cne'1.3.9' -or $p.setup_icon_exact_frames-ne9 -or $p.setup_icon_sha256-cne'06d7263b2d0aba7be40b239e4ffc8c4d2dbf4da54d0052d4bda13b4fd79ce3d3'){throw 'Candidate manifest identity differs'}
+          foreach($pair in @(@($p.setup,$p.setup_sha256),@($p.full_package,$p.full_package_sha256),@($p.release_feed,$p.release_feed_sha256))){
+            $f=Get-Item -LiteralPath (Join-Path deliverable $pair[0])
+            if((Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()-cne$pair[1]){throw "Retained deliverable differs: $($pair[0])"}
+          }
+          Copy-Item deliverable/build-proof.json retained-original-build-proof.json
+      - name: Verify actual fresh install of exact unchanged Setup
+        shell: pwsh
+        run: ./scripts/ci/bd-rf-139-smoke.ps1 -Scenario fresh
+      - name: Strict native Windows Explorer and BD Explorer sort and per-folder persistence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $target=Join-Path $env:LOCALAPPDATA 'bd-explorer-rf'
+          $out=(New-Item -ItemType Directory -Path sort-proof -Force).FullName
+          & pwsh -NoProfile -File scripts/ci/bd-rf-sort-smoke.ps1 -Target $target -OutputDirectory $out
+          if($LASTEXITCODE -or !(Test-Path (Join-Path $out 'sort-proof.json'))){throw 'Native sort/folder restoration GUI proof failed'}
+          $proof=Get-Content (Join-Path $out 'sort-proof.json') -Raw|ConvertFrom-Json -AsHashtable
+          if($proof.pass-ne$true -or $proof.native.Count-ne9 -or $proof.bd.Count-ne24){throw 'Exact 9 native and 24 BD GUI comparisons must pass'}
+          Write-Host "PASS: native=$($proof.native.Count), BD=$($proof.bd.Count), unchanged installer and successful original gates"
+      - name: Preserve exact successful gate and fresh GUI proof
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-139-retained-candidate-fresh-proof
+          path: |
+            original-successful-gates.json
+            retained-original-build-proof.json
+            deliverable/build-proof.json
+            sort-proof/
+            ${{ runner.temp }}/bd-setup.log
+          if-no-files-found: error
+          retention-days: 7
