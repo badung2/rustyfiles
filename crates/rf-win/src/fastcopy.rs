@@ -846,11 +846,66 @@ pub struct Outcome {
     blocked: bool,
 }
 
+/// Whether this process is explicitly denied the directory right needed to create a file.
+/// This opens an existing directory for FILE_ADD_FILE only; it creates and changes nothing.
+fn add_file_denied(dir: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+    use windows::Win32::Storage::FileSystem::{FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS};
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_ADD_FILE.0)
+        .share_mode(7)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(exact(dir))
+        .is_err_and(|err| err.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32))
+}
+
+/// Only direct, normally named regular files. Other plans may contain nested jobs, automatically
+/// numbered names or aliases; handing them whole to the shell would change the plan.
+fn ordinary_direct_conflict_batch(p: &Plan, sources: &[PathBuf], dest_dir: &Path) -> bool {
+    let regular = |path: &Path| std::fs::symlink_metadata(exact(path)).is_ok_and(|m| m.is_file() && !is_reparse(&m));
+    if p.conflicts.is_empty()
+        || !p.dirs.is_empty()
+        || !p.src_dirs.is_empty()
+        || !p.new_dirs.is_empty()
+        || !p.whole.is_empty()
+        || !p.apart.is_empty()
+        || p.jobs.len() + p.conflicts.len() != sources.len()
+        || !p.conflicts.iter().all(|(c, _)| !c.src_dir && !c.dst_dir && regular(&c.dst))
+    {
+        return false;
+    }
+    let sources: HashSet<&Path> = sources.iter().map(PathBuf::as_path).collect();
+    let mut destinations = HashSet::new();
+    p.jobs.iter().chain(p.conflicts.iter().map(|(_, job)| job)).all(|job| {
+        job.op == Op::Copy
+            && sources.contains(job.src.as_path())
+            && job.src.file_name() == job.dst.file_name()
+            && job.dst.parent() == Some(dest_dir)
+            && destinations.insert(key(&job.dst))
+            && regular(&job.src)
+    })
+}
+
 /// Plans, asks about conflicts, journals the plan and runs a transfer with our engine (`rename`
 /// = a move on one volume). Everything it can't do is in the returned leftovers. The journal is
 /// returned open: the caller closes it once `finish` is done (a crash before that leaves it).
 fn execute(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Tracker, threads: usize, rename: bool) -> (Outcome, Option<Jr>) {
     let mut p = plan(sources, dest_dir, rename, &tracker.names.lock().unwrap());
+    // A replacement needs a temporary file beside the target, so a known denial of FILE_ADD_FILE
+    // (e.g. C:\ for a non-elevated caller) inevitably needs the shell's rights prompt. Don't ask
+    // the same collision twice. Let the shell ask it once, before any transfer; its flags remain
+    // unchanged so it still checks every collision, even if a target changes. Unknown failures
+    // keep the normal engine/fallback path. Programmatic and named transfers keep their plan.
+    if !rename
+        && tracker.ask.is_some()
+        && tracker.names.lock().unwrap().is_empty()
+        && !p.conflicts.is_empty()
+        && add_file_denied(dest_dir)
+        && ordinary_direct_conflict_batch(&p, sources, dest_dir)
+    {
+        return (Outcome { whole: sources.to_vec(), ..Default::default() }, None);
+    }
     if !p.conflicts.is_empty() {
         let list: Vec<Conflict> = p.conflicts.iter().map(|c| c.0.clone()).collect();
         let answers = match &tracker.ask {
@@ -2253,6 +2308,106 @@ mod tests {
         assert_eq!(std::fs::read(dst.join("photo.jpg")).unwrap(), b"new");
         assert_eq!(std::fs::read(src.join("photo (2).jpg")).unwrap(), b"mine");
         let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn denied_direct_conflicts_leave_one_native_confirmation_path() {
+        let base = base("denied-direct-conflict");
+        let (src, dst) = (base.join("src"), base.join("dst"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let sources = [src.join("replace.txt"), src.join("new.txt"), src.join("replace2.txt")];
+        for s in &sources {
+            std::fs::write(s, b"new").unwrap();
+        }
+        std::fs::write(dst.join("replace.txt"), b"old").unwrap();
+        std::fs::write(dst.join("replace2.txt"), b"old2").unwrap();
+        let p = plan(&sources, &dst, false, &Names::new());
+        assert!(ordinary_direct_conflict_batch(&p, &sources, &dst));
+        assert!(!add_file_denied(&dst), "the ordinary writable destination stays with our engine");
+
+        // Deny only the add-file right on this disposable directory, not its descendants.
+        // Restore the DACL even after a failed assertion. No production ACLs or protection
+        // settings are changed.
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("icacls.exe")
+                    .arg(&self.0).args(["/remove:d", "*S-1-1-0"]).output();
+            }
+        }
+        let _restore = Restore(dst.clone());
+        let acl = std::process::Command::new("icacls.exe").arg(&dst)
+            .args(["/deny", "*S-1-1-0:(WD)"]).output().unwrap();
+        assert!(acl.status.success(), "{}", String::from_utf8_lossy(&acl.stderr));
+        assert!(add_file_denied(&dst), "an actual access check, not a pathname heuristic");
+        let mut t = tracker();
+        t.ask = Some(Box::new(|_| panic!("must not ask the BD dialog before the native one for this batch")));
+        let (out, jr) = execute(Transfer::Copy, &sources, &dst, &t, 1, false);
+        assert!(jr.is_none());
+        assert_eq!(out.whole, sources);
+        assert!(out.failed.is_empty());
+        assert!(out.undo.is_empty());
+        assert_eq!(std::fs::read(dst.join("replace.txt")).unwrap(), b"old");
+        assert_eq!(std::fs::read(dst.join("replace2.txt")).unwrap(), b"old2");
+        assert!(!dst.join("new.txt").exists());
+        for s in &sources {
+            assert_eq!(std::fs::read(s).unwrap(), b"new");
+        }
+
+        // A folder in the selection prevents delegation. The original BD cancellation
+        // still leaves both files and folders untouched.
+        let folder = src.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("child.txt"), b"child").unwrap();
+        let mut cancel = tracker();
+        cancel.ask = Some(Box::new(|c| {
+            assert_eq!(c.len(), 1);
+            None
+        }));
+        let mixed = [sources[0].clone(), folder];
+        let (out, jr) = execute(Transfer::Copy, &mixed, &dst, &cancel, 1, false);
+        assert!(out.cancelled && out.whole.is_empty() && jr.is_none());
+        assert!(!dst.join("folder").exists());
+        assert_eq!(std::fs::read(dst.join("replace.txt")).unwrap(), b"old");
+
+        // The noninteractive default is still KeepBoth, and the refused job keeps the
+        // planned new name for the existing fallback instead of silently overwriting.
+        let (out, jr) = execute(Transfer::Copy, &sources[..1], &dst, &tracker(), 1, false);
+        if let Some(j) = jr { j.close(); }
+        assert!(out.whole.is_empty());
+        assert_eq!(out.failed, [(sources[0].clone(), dst.join("replace (2).txt"))]);
+        assert_eq!(std::fs::read(dst.join("replace.txt")).unwrap(), b"old");
+        drop(_restore);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ordinary_shell_only_batch_excludes_types_aliases_renames_and_folder_plans() {
+        let base = base("direct-conflict-scope");
+        let (src, dst) = (base.join("src"), base.join("dst"));
+        let other = base.join("other");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let a = src.join("x.txt");
+        let b = other.join("x.txt");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        std::fs::write(dst.join("x.txt"), b"old").unwrap();
+        let one = [a.clone()];
+        assert!(ordinary_direct_conflict_batch(&plan(&one, &dst, false, &Names::new()), &one, &dst));
+        assert!(!ordinary_direct_conflict_batch(&plan(&one, &dst, true, &Names::new()), &one, &dst));
+        let repeated = [a.clone(), b];
+        assert!(!ordinary_direct_conflict_batch(&plan(&repeated, &dst, false, &Names::new()), &repeated, &dst));
+        let self_target = [a.clone(), dst.join("x.txt")];
+        assert!(!ordinary_direct_conflict_batch(&plan(&self_target, &dst, false, &Names::new()), &self_target, &dst));
+        let mixed = [a, other.clone()];
+        assert!(!ordinary_direct_conflict_batch(&plan(&mixed, &dst, false, &Names::new()), &mixed, &dst));
+        std::fs::remove_file(dst.join("x.txt")).unwrap();
+        std::fs::create_dir(dst.join("x.txt")).unwrap();
+        assert!(!ordinary_direct_conflict_batch(&plan(&one, &dst, false, &Names::new()), &one, &dst));
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
