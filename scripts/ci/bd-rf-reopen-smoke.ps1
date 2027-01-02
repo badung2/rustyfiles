@@ -262,39 +262,58 @@ function Last-Window-Closed([IntPtr]$Root,[int]$HostId){
   Close-Exact $Root
   return Wait-Condition { ![NativeProof]::IsWindow($Root) -and @(Get-BDApps|Where-Object Id -eq $HostId).Count -eq 1 } 15
 }
-function Toggle-From-Settings([IntPtr]$Root,[string]$OldText){
-  $null=Focus-Owner $Root
-  $label='^Always open Home when reopening$'
-  $title=$null
-  # Page opens at its top. Its settings viewport can be smaller than the opening section.
-  for($i=0;$i -lt 11;$i++){
-    $title=Find-El $Root $label
-    if($title){break}
-    $r=New-Object NativeProof+Rect
-    $null=[NativeProof]::GetWindowRect($Root,[ref]$r)
-    $null=[NativeProof]::SetCursorPos([int]($r.Left+($r.Right-$r.Left)*0.72),[int]($r.Top+($r.Bottom-$r.Top)*0.69))
-    [NativeProof]::mouse_event(0x0800,0,0,4294967056,[UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 330
-  }
-  if(!$title){Capture-Owner $Root 'missing-reopen-setting'}
-  Check 'toggle_visible' ($null -ne $title)
-  $b=$title.Current.BoundingRectangle
+function Toggle-From-Settings([IntPtr]$Root,[bool]$Enable=$true){
+  if(!(Focus-Owner $Root)){throw 'Could not focus the real settings window'}
+  # The deep link paints a blue wash only on this exact setting. Settings cards
+  # are not named in GPUI's UIA tree, so use the rendered highlight and real mouse.
+  $direction=if($Enable){'on'}else{'off-ko'}
+  $before="reopen-switch-before-$direction"
+  Capture-Owner $Root $before
+  $bmp=[Drawing.Bitmap]::FromFile((Join-Path $OutputDirectory "$before.png"))
   $dpi=[NativeProof]::GetDpiForWindow($Root)/96
-  $states=@(Elements $Root|Where-Object {
-    try {
-      $c=$_.Current
-      $cb=$c.BoundingRectangle
-      !$c.IsOffscreen -and $c.Name -ceq $OldText -and $cb.X -gt $b.X -and [math]::Abs(($cb.Y+$cb.Height/2)-($b.Y+$b.Height/2)) -lt (36*$dpi)
-    }catch{$false}
-  }|Sort-Object { [math]::Abs($_.Current.BoundingRectangle.Y-$b.Y) })
-  if(!$states.Count){Capture-Owner $Root 'reopen-setting-missing-off'}
-  Check 'toggle_has_off_state' ($states.Count -ge 1)
-  $state=$states[0].Current.BoundingRectangle
-  $null=[NativeProof]::SetCursorPos([int]($state.Right+32*$dpi),[int]($state.Y+$state.Height/2))
+  $top=-1;$bottom=-1;$bandTop=-1;$bandLast=-1
+  try{
+    $x0=[int]($bmp.Width*0.52)
+    $x1=[int]($bmp.Width-55*$dpi)
+    $samples=[math]::Floor(($x1-$x0)/7)+1
+    for($y=[int](85*$dpi);$y -lt $bmp.Height;$y++){
+      $hits=0
+      for($x=$x0;$x -le $x1;$x+=7){
+        $c=$bmp.GetPixel($x,$y)
+        if($c.R -gt 100 -and ($c.B-$c.R) -ge 22 -and ($c.G-$c.R) -ge 10){$hits++}
+      }
+      if($hits -ge $samples*0.45){
+        if($bandTop -lt 0){$bandTop=$y}
+        $bandLast=$y
+      }elseif($bandTop -ge 0 -and ($y-$bandLast) -gt 7*$dpi){
+        if($bandLast-$bandTop -gt $bottom-$top){$top=$bandTop;$bottom=$bandLast}
+        $bandTop=-1
+      }
+    }
+    Check "toggle_visible_$direction" ($top -ge 0 -and ($bottom-$top) -ge 55*$dpi -and ($bottom-$top) -le 145*$dpi)
+    $center=[int](($top+$bottom)/2)
+    $edge=-1
+    for($x=$bmp.Width-6;$x -gt $x1-12;$x--){
+      $c=$bmp.GetPixel($x,$center)
+      if($c.R -gt 100 -and ($c.B-$c.R) -ge 22 -and ($c.G-$c.R) -ge 10){$edge=$x;break}
+    }
+    if($edge -lt 0){throw 'Cannot locate the right edge of the marked setting'}
+    $rect=New-Object NativeProof+Rect
+    if(![NativeProof]::GetWindowRect($Root,[ref]$rect)){throw 'Settings window moved away'}
+    $screen=[System.Windows.Forms.SystemInformation]::VirtualScreen
+    $originX=[math]::Max($rect.Left,$screen.Left)
+    $originY=[math]::Max($rect.Top,$screen.Top)
+    $clickX=[int]($originX+$edge-36*$dpi)
+    $clickY=[int]($originY+$center)
+    $proof["toggle_click_$direction"]=@{x=$clickX;y=$clickY;band=@($top,$bottom);edge=$edge;dpi=$dpi}
+  }finally{$bmp.Dispose()}
+  $null=[NativeProof]::SetCursorPos($clickX,$clickY)
   [NativeProof]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
   [NativeProof]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
-  Check 'toggle_saved_from_gui' (Wait-Condition { (Get-Content -LiteralPath $settings -Raw) -match '(?m)^open_home_on_reopen = true$' } 12)
-  Capture-Owner $Root 'settings-home-toggle-on'
+  $wanted=if($Enable){'true'}else{'false'}
+  $pattern="(?m)^open_home_on_reopen = $wanted$"
+  Check "toggle_saved_from_gui_$direction" (Wait-Condition { (Get-Content -LiteralPath $settings -Raw) -match $pattern } 12)
+  Capture-Owner $Root "settings-home-toggle-$direction"
 }
 
 try {
@@ -304,7 +323,7 @@ try {
   'explicit launch path' | Set-Content -LiteralPath (Join-Path $b 'explicit-folder-proof.txt')
   $stamp=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   @(
-    'language = "en"', 'theme = "light"', 'run_in_background = true', 'hide_tray_icon = true',
+    'language = "en"', 'theme = "light"', 'animations = "off"', 'run_in_background = true', 'hide_tray_icon = true',
     'name_index = false', 'catch_explorer_windows = false', 'state_api = true', 'startup = "continue"',
     'restore_session = true', 'reuse_window_on_launch = true', 'pages_in_new_tab = true',
     'quick_setup_closed = true', 'tips_off = true', "first_start_ms = $stamp", 'tips_done = ["background"]'
@@ -339,9 +358,10 @@ try {
   Check 'toggle_default_restores_last_folder' ($w.pid -eq $id -and (Wait-Condition { On-Page 'folder' $a } 15))
   Capture-Owner $w.root 'reopen-last-folder'
 
-  $null=Launch '--settings=tabs/opening'
+  $null=Launch '--settings=tabs/opening#open_home_on_reopen'
   Check 'settings_opened' (Wait-Condition {On-Page 'settings'} 15)
-  Toggle-From-Settings $w.root 'Off'
+  Start-Sleep -Milliseconds 650
+  Toggle-From-Settings $w.root
   Check 'closing_enabled_keeps_host' (Last-Window-Closed $w.root $id)
   $null=Launch
   $w=Get-Main
@@ -364,9 +384,42 @@ try {
   Stop-Process -Id $id -Force
   Check 'killed_host_job_cleans_up_guest' (Wait-Condition { @(Get-BDApps).Count -eq 0 -and @(Argus-Guests).Count -eq 0 } 20)
   Check 'home_setting_survives_process_restart' ((Get-Content -LiteralPath $settings -Raw) -match '(?m)^open_home_on_reopen = true$')
+  # Switch the isolated fixture to Korean before the cold start and verify a
+  # real click in the translated row can restore last-folder mode again.
+  $cfg=Get-Content -LiteralPath $settings -Raw
+  $cfg -replace '(?m)^language = "[^"]+"
+}finally{
+  $proof|ConvertTo-Json -Depth 7|Set-Content -LiteralPath (Join-Path $OutputDirectory 'reopen-proof.json') -Encoding utf8NoBOM
+  $proof|ConvertTo-Json -Depth 7 -Compress|Write-Host
+  foreach($p in @(Get-BDApps)){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue}
+  $env:BD_EXPLORER_RF_CONFIG_DIR=$previousConfig
+  $env:RUSTYFILES_STATE_API=$previousState
+  $env:RUSTYFILES_MULTI_INSTANCE=$previousMulti
+}
+, 'language = "ko-KR"' | Set-Content -LiteralPath $settings -Encoding utf8NoBOM
   $null=Launch
   $w=Get-Main
   Check 'cold_reopen_home' ($w.pid -ne $id -and (Wait-Condition {On-Page 'home'} 15))
+  Check 'korean_ui_is_active' (Wait-Condition { [bool](Find-El $w.root '^작업 관리자
+}finally{
+  $proof|ConvertTo-Json -Depth 7|Set-Content -LiteralPath (Join-Path $OutputDirectory 'reopen-proof.json') -Encoding utf8NoBOM
+  $proof|ConvertTo-Json -Depth 7 -Compress|Write-Host
+  foreach($p in @(Get-BDApps)){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue}
+  $env:BD_EXPLORER_RF_CONFIG_DIR=$previousConfig
+  $env:RUSTYFILES_STATE_API=$previousState
+  $env:RUSTYFILES_MULTI_INSTANCE=$previousMulti
+}
+ 'ControlType.ListItem') } 10)
+  $null=Launch '--settings=tabs/opening#open_home_on_reopen'
+  Check 'korean_settings_opened' (Wait-Condition {On-Page 'settings'} 15)
+  Start-Sleep -Milliseconds 650
+  Toggle-From-Settings $w.root $false
+  $null=Launch ('"'+$a+'"')
+  Check 'navigate_to_last_folder_again' (Wait-Condition {On-Page 'folder' $a} 15)
+  Check 'close_after_switching_off' (Last-Window-Closed $w.root $w.pid)
+  $null=Launch
+  $again=Get-Main
+  Check 'switch_off_restores_last_folder_again' ($again.pid -eq $w.pid -and (Wait-Condition {On-Page 'folder' $a} 15))
   $proof.pass=$true
 }finally{
   $proof|ConvertTo-Json -Depth 7|Set-Content -LiteralPath (Join-Path $OutputDirectory 'reopen-proof.json') -Encoding utf8NoBOM
