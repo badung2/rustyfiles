@@ -728,11 +728,22 @@ impl ImageCache {
     /// The ordinary folder icon for a sidebar tree row, at its own logical size. Use the same local stand-in and
     /// shared bitmap as a file-list row, not the actual folder path (network/WSL/cloud folders must not be probed
     /// just to draw their ordinary icon). Custom and pack icons are resolved by the tree before this fallback.
-    pub fn sidebar_folder_icon_ui(&mut self, side: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+    pub fn sidebar_folder_icon_ui(&mut self, side: u32, expanded: bool, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         let size = ui_px(side);
         if let Some(f) = crate::themes::folder_icon_file(false) {
             return self.theme_icon(f, size, cx);
         }
+        // Keep the list's closed folder while this first open-folder request runs, or if the shell has no such icon.
+        // It has its own cache key so opening a tree branch can never change ordinary file-list icons.
+        #[cfg(windows)]
+        if expanded {
+            let key = key_of(&[&"dir-open", &size]);
+            if let Some(picture) = self.lookup(key, || Request::open_folder_icon(key, size), false) {
+                return Some(picture);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = expanded;
         self.plain_folder_icon(size, cx)
     }
 

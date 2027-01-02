@@ -1092,14 +1092,19 @@ impl SidebarTree {
             })
         })
         .flatten();
-        let windows_folder = (windows_icons && root.is_none() && super::should_probe_sidebar_path(info.path)).then(|| {
+        let native_open = cfg!(windows) && expanded && !freedesktop;
+        // An ordinary expanded folder uses the stock open icon even with Windows sidebar icons enabled.
+        // Real custom folder icons, pack icons and drive roots keep their own artwork.
+        let windows_folder = (windows_icons && root.is_none()
+            && (!native_open || info.own_icon || crate::image_cache::folder_icon_given(info.path))
+            && super::should_probe_sidebar_path(info.path)).then(|| {
             self.images.update(cx, |images, cx| images.tab_icon(info.path.to_path_buf(), icon_px as u32, cx))
         }).flatten();
         // Ordinary tree folders use the file list's folder artwork irrespective of the separate
         // Windows sidebar-icons switch. Keep the drive, custom folder, and pack pictures above.
         let picture = folder_picture.or(root_drive_icon).or(windows_folder).or_else(|| {
             if root.is_none() {
-                self.images.update(cx, |images, cx| images.sidebar_folder_icon_ui(icon_px as u32, cx))
+                self.images.update(cx, |images, cx| images.sidebar_folder_icon_ui(icon_px as u32, native_open, cx))
             } else {
                 None
             }

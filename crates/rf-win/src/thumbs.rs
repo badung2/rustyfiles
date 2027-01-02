@@ -515,6 +515,23 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     }
 }
 
+/// Retrieve Windows' own stock folder artwork at the requested size; never inspect a user's folder.
+/// Look up its current system resource rather than assuming any DLL path/index or shipping an OS bitmap.
+fn stock_folder_icon(id: windows::Win32::UI::Shell::SHSTOCKICONID, size: u32) -> Option<Bgra> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::UI::Shell::{SHGSI_ICONLOCATION, SHGetStockIconInfo, SHSTOCKICONINFO};
+    ensure_com();
+    let mut info = SHSTOCKICONINFO { cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
+    // SAFETY: the structure is initialised with the documented size; ICONLOCATION does not allocate a HICON.
+    unsafe { SHGetStockIconInfo(id, SHGSI_ICONLOCATION, &mut info) }.ok()?;
+    let end = info.szPath.iter().position(|&c| c == 0).unwrap_or(info.szPath.len());
+    if end == 0 {
+        return None;
+    }
+    let path = PathBuf::from(std::ffi::OsString::from_wide(&info.szPath[..end]));
+    crate::dock::iconload::extract_icon_file(&path, info.iIcon, icon_step(size)).map(|b| fit_to(b, size))
+}
+
 /// The shell's picture for `path`: blocking, so only from a worker thread (see [`get_image`]).
 fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     if matches!(kind, Kind::Icon)
@@ -1288,13 +1305,20 @@ pub struct Request {
     /// If `path` turns out to be a folder, its icon is wanted and not the pictures in it (issue 4899). Asked of the worker: whoever
     /// draws a bookmark or a pin has only its path, and looking on the disk what it is could hold up the window.
     pub plain_folder: bool,
+    /// An expanded sidebar branch needs Windows' generic open-folder stock icon, not a per-path picture.
+    open_folder: bool,
     /// When it was handed to the pool (for `Response::waited`).
     queued: std::time::Instant,
 }
 
 impl Request {
     pub fn new(key: u64, path: PathBuf, size: u32, kind: Kind) -> Self {
-        Self { key, path, size, kind, urgent: false, fit: None, keep_icon: false, plain_folder: false, queued: std::time::Instant::now() }
+        Self { key, path, size, kind, urgent: false, fit: None, keep_icon: false, plain_folder: false, open_folder: false, queued: std::time::Instant::now() }
+    }
+
+    /// A stock request uses the ordinary icon lane but does not depend on any real filesystem path.
+    pub fn open_folder_icon(key: u64, size: u32) -> Self {
+        Self { open_folder: true, ..Self::new(key, PathBuf::new(), size, Kind::Icon) }
     }
 }
 
@@ -1521,6 +1545,9 @@ fn make_or_read_with_cache(
     req: &Request,
     disk_key: impl FnOnce(&Path, u32, u32, u8) -> Option<(Arc<crate::thumb_disk::Store>, crate::thumb_disk::Key)>,
 ) -> Option<Arc<Bgra>> {
+    if req.open_folder {
+        return stock_folder_icon(windows::Win32::UI::Shell::SIID_FOLDEROPEN, req.size).map(Arc::new);
+    }
     if req.plain_folder && req.path.is_dir() {
         return get_image(&req.path, req.size, Kind::Icon).ok().map(|b| Arc::new(fit_to(b, kept_px(req.size, req.fit))));
     }
@@ -2422,6 +2449,22 @@ mod tests {
         assert!(!folder_has_own_icon(a_plain) && folder_has_own_icon(a_own), "plain {a_plain:#x}, customised {a_own:#x}");
         assert!(i_plain.data != i_own.data, "the customised folder's picture is the plain folder's");
         assert!(t_plain.data != t_own.data, "the customised folder's thumbnail must keep its custom icon");
+    }
+
+    /// The expanded branch's request must use a different Windows stock bitmap, not a file-list icon or a disk-cache entry.
+    #[test]
+    fn native_open_folder_has_distinct_artwork_at_sidebar_sizes() {
+        use windows::Win32::UI::Shell::SIID_FOLDER;
+        for size in [16, 24, 32] {
+            let request = Request::open_folder_icon(1, size);
+            assert!(request.path.as_os_str().is_empty());
+            let open = make_or_read_with_cache(&request, |_, _, _, _| panic!("stock icon must not use the disk cache"))
+                .expect("Windows open-folder stock icon");
+            let closed = stock_folder_icon(SIID_FOLDER, size).expect("Windows closed-folder stock icon");
+            assert_eq!((open.width, open.height), (size, size));
+            assert!(open.data.chunks_exact(4).any(|pixel| pixel[3] > 0));
+            assert!(open.data != closed.data, "Windows returned identical open and closed stock folder artwork at {size}px");
+        }
     }
 
     /// A request that wants a folder plain gets the folder's icon though it asks for a thumbnail; a file asked for the same way
