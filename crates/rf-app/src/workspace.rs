@@ -2334,7 +2334,8 @@ pub(crate) fn hide_all_windows(cx: &mut App) {
 
 #[cfg(windows)]
 pub(crate) fn prewarm_argus(cx: &mut App) {
-    if !crate::background::quitting() {
+    // A one-shot window beside an elevated primary must not start another guest on its own.
+    if !crate::background::quitting() && !crate::background::one_shot() {
         argus_tab::prewarm(cx);
     }
 }
