@@ -152,6 +152,12 @@ fn remember_more(kind: String, has_items: bool) {
     }
 }
 
+/// Windows uses a labelled Properties row at the bottom of a selected item's menu in both looks.
+/// On other platforms keep the existing theme-dependent placement.
+fn item_properties_row(properties: bool, explorer_theme: bool) -> bool {
+    properties && (cfg!(windows) || explorer_theme)
+}
+
 /// Whether "Show more options" waits outside the menu until its items come. Not where this kind had items the last time: the
 /// row then popped in after the menu was already on the screen, whenever the shell took longer than `SHELL_WAIT` (issue 5948).
 /// With the shell's items listed in the menu itself (`inline`) there is no row to show early.
@@ -331,6 +337,11 @@ impl FolderView {
             fluent_menu::show_context(menu, pos, window, cx)
         };
         if !background {
+            let prefs = cx.global::<crate::settings::Settings>();
+            if item_properties_row(prefs.menu.properties, prefs.windows_file_explorer_theme) {
+                // Shell commands that arrive after the menu opens must still go above Properties.
+                menu_view.update(cx, |m, _| m.keep_last_after_more());
+            }
             self.prepare_again_after(&menu_view, items.clone(), cx);
         }
         // The user's own programs for the first selected file's type (Settings > File types): read with their icons
@@ -1066,14 +1077,14 @@ impl FolderView {
             items: Sub::Pending { key: "more", fallback: None },
             click: None,
         });
-        if explorer_theme && mp.properties {
+        let properties_row = item_properties_row(mp.properties, explorer_theme);
+        if properties_row {
             v.push(Item::action(t!("Özellikler"), icon(L::Wrench), act(me, |v, _, cx| v.properties(cx))).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
         }
         let mut quick = self.quick_clipboard(me, true);
-        // The Properties switch in Settings (issue 5140): the Explorer look has a row for it, the default look the wrench of the
-        // quick bar, which stayed there with the switch off.
+        // The Properties switch in Settings (issue 5140) applies to its row or, where there is no row, the quick-bar wrench.
         quick.retain(|q| match q.icon {
-            L::Wrench => !explorer_theme && mp.properties,
+            L::Wrench => !properties_row && mp.properties,
             L::ClipboardPaste => !explorer_theme,
             _ => true,
         });
@@ -3814,6 +3825,14 @@ mod more_tests {
 mod access_key_tests {
     use super::own_access_keys;
     use crate::fluent_menu::{Item, MenuIcon};
+
+    #[test]
+    fn selected_item_properties_is_a_row_in_both_windows_looks_and_respects_the_switch() {
+        for explorer_theme in [false, true] {
+            assert_eq!(super::item_properties_row(true, explorer_theme), cfg!(windows) || explorer_theme);
+            assert!(!super::item_properties_row(false, explorer_theme));
+        }
+    }
 
     #[test]
     fn our_rows_get_explorers_letters_and_windows_ones_stay() {

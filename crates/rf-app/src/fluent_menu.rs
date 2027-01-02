@@ -325,8 +325,10 @@ pub struct MenuView {
     pending: std::collections::HashMap<&'static str, Pending>,
     /// When each pending submenu was first opened while still loading (for [`PENDING_WAIT`]).
     pending_since: std::collections::HashMap<&'static str, Instant>,
-    /// Rows held back until their lazy items arrive (`hold_back`): added at the end, after a line, only when something came.
+    /// Rows held back until their lazy items arrive (`hold_back`): added after a line, only when something came.
     held: std::collections::HashMap<&'static str, Item>,
+    /// Selected-item menus keep their last Properties row below late shell commands.
+    keep_last_after_more: bool,
     hover_gen: u64,
     focus: FocusHandle,
     /// Set when the levels live in their own Acrylic popup windows.
@@ -502,6 +504,7 @@ fn show_ex(
         pending: Default::default(),
         pending_since: Default::default(),
         held: Default::default(),
+        keep_last_after_more: false,
         hover_gen: 0,
         focus: cx.focus_handle(),
         popup: None,
@@ -1409,7 +1412,24 @@ fn keep_open_before_inlined(open: &[usize], inlined_at: Option<usize>) -> bool {
     }
 }
 
+/// Places a held row at the end, or just before a selected-item menu's last Properties row.
+fn insert_held_row(root: &[Item], item: Item, before_last: bool) -> Vec<Item> {
+    let mut root = root.to_vec();
+    let at = if before_last { root.len().saturating_sub(1) } else { root.len() };
+    root.insert(at, Item::Separator);
+    root.insert(at + 1, item);
+    without_stray_separators(root)
+}
+
 impl MenuView {
+    pub(crate) fn keep_last_after_more(&mut self) {
+        self.keep_last_after_more = true;
+    }
+
+    fn more_tail_highlighted(&self, key: &str) -> bool {
+        self.keep_last_after_more && key == "more" && self.root.len().checked_sub(1).is_some_and(|i| self.hl == Some((0, i)))
+    }
+
     /// Replaces the top-level items (a drop-down whose content arrives late).
     pub fn set_root(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
         self.root = Rc::new(without_stray_separators(items));
@@ -1424,6 +1444,7 @@ impl MenuView {
     pub fn inline_pending(&mut self, key: &'static str, cx: &mut Context<Self>) {
         let Some(Pending::Ready(items)) = self.pending.get(key) else { return };
         let items = items.clone();
+        let tail_highlighted = self.more_tail_highlighted(key);
         let mut at = None;
         let mut root: Vec<Item> = Vec::with_capacity(self.root.len() + items.len());
         for (i, it) in self.root.iter().enumerate() {
@@ -1448,7 +1469,9 @@ impl MenuView {
         if !keep_open_before_inlined(&self.open, at) {
             self.open.clear();
         }
-        if let Some((0, hl)) = self.hl
+        if tail_highlighted {
+            self.hl = self.root.len().checked_sub(1).map(|i| (0, i));
+        } else if let Some((0, hl)) = self.hl
             && hl >= self.root.len()
         {
             self.hl = None;
@@ -1472,12 +1495,13 @@ impl MenuView {
     pub fn set_pending(&mut self, key: &'static str, p: Pending, cx: &mut Context<Self>) {
         self.pending_since.remove(key);
         let empty = matches!(&p, Pending::Ready(v) if v.is_empty());
-        // a held-back row whose items came: it joins the menu at the end
+        // A held-back row joins the end, except above a selected item's trailing Properties row.
         if !empty && matches!(p, Pending::Ready(_)) && let Some(item) = self.held.remove(key) {
-            let mut root: Vec<Item> = self.root.iter().cloned().collect();
-            root.push(Item::Separator);
-            root.push(item);
-            self.root = Rc::new(without_stray_separators(root));
+            let tail_highlighted = self.more_tail_highlighted(key);
+            self.root = Rc::new(insert_held_row(&self.root, item, self.keep_last_after_more && key == "more"));
+            if tail_highlighted {
+                self.hl = self.root.len().checked_sub(1).map(|i| (0, i));
+            }
             self.root_gen += 1;
             self.glides.borrow_mut().clear();
         }
@@ -2715,6 +2739,20 @@ mod tests {
         assert_eq!(&light[0..4], &[0, 0, 0, 0], "background stays transparent on light menu");
         assert_eq!(&light[4..7], &[0, 0, 0], "foreground takes light menu dark text colour");
         assert!(light[7] > 200, "foreground stays visible");
+    }
+
+    #[test]
+    fn late_shell_rows_stay_above_a_selected_items_trailing_properties_row() {
+        use super::{Item, MenuIcon, insert_held_row};
+        let action = |name: &str| Item::action(name.to_owned(), MenuIcon::None, |_, _| {});
+        let base = vec![action("Open"), Item::Separator, action("Properties")];
+        let labels = |rows: Vec<Item>| rows.into_iter().filter_map(|it| match it {
+            Item::Action { label, .. } => Some(label.to_string()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(labels(insert_held_row(&base, action("Extension"), true)), ["Open", "Extension", "Properties"]);
+        assert_eq!(labels(insert_held_row(&base, action("Extension"), false)), ["Open", "Properties", "Extension"]);
+        assert_eq!(labels(insert_held_row(&[], action("Extension"), true)), ["Extension"]);
     }
 
     #[test]
