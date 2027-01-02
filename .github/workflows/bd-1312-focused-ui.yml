@@ -1,0 +1,103 @@
+name: BD Explorer 1.3.12 focused UI verification (candidate only)
+on:
+  push:
+    branches:
+      - bd-1312-ui-proof-20270103
+permissions:
+  contents: read
+  actions: read
+jobs:
+  focused-ui:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Download the exact final candidate package (no rebuild or publication)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bd-1312-unpublished-candidate
+          path: deliverable
+          run-id: '53328820787'
+          github-token: ${{ github.token }}
+      - name: Download the native Windows 2025 stock icon oracle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bd-stock-win-oracle
+          path: stock-oracle
+          run-id: '53330698054'
+          github-token: ${{ github.token }}
+      - name: Verify the actual sidebar store and installed programs, New menu, and folder images
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse HEAD^1) -cne 'bb59fae13e972be5886e299f41d4235c340b42ca') {throw 'Wrong product source'}
+          $out=(New-Item -ItemType Directory -Path focused-ui-proof -Force).FullName
+          & pwsh -STA -NoProfile -File scripts/ci/bd-rf-1312-new-ui-smoke.ps1 -ArtifactDirectory deliverable -OutputDirectory $out -OracleDirectory stock-oracle
+          if ($LASTEXITCODE -or !(Test-Path -LiteralPath (Join-Path $out 'home-proof.json'))) {throw 'Focused candidate GUI proof failed'}
+          if (!(Get-Content -LiteralPath (Join-Path $out 'home-proof.json') -Raw|ConvertFrom-Json).pass) {throw 'Focused candidate GUI proof marked failed'}
+      - name: Keep actual candidate screen and event evidence 
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-1312-focused-ui-proof
+          path: |
+            focused-ui-proof/
+            deliverable/build-proof.json
+          if-no-files-found: error
+          retention-days: 7
+  regression-rerun:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [public_update, context_menu]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bd-1312-unpublished-candidate
+          path: deliverable
+          run-id: '53328820787'
+          github-token: ${{ github.token }}
+      - name: Prepare disposable installation from the retained Setup
+        if: matrix.scenario == 'context_menu'
+        shell: pwsh
+        run: ./scripts/ci/bd-rf-1311-smoke.ps1 -Scenario fresh
+      - name: Test visible context menu with the dedicated registered delay fixture
+        if: matrix.scenario == 'context_menu'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $target=Join-Path $env:LOCALAPPDATA 'bd-explorer-rf'
+          $out=(New-Item -ItemType Directory -Path context-menu-proof -Force).FullName
+          & pwsh -STA -NoProfile -File scripts/ci/bd-rf-menu-layout-smoke.ps1 -Target $target -Fixture $env:RUNNER_TEMP -OutputDirectory $out
+          $json=Join-Path $out 'menu-layout-proof.json'
+          if($LASTEXITCODE -or !(Test-Path -LiteralPath $json) -or !(Get-Content -LiteralPath $json -Raw|ConvertFrom-Json).pass){throw 'Context menu GUI proof failed'}
+      - name: Test actual update button and download while REST is blocked
+        if: matrix.scenario == 'public_update'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $pkg=@(Get-ChildItem -LiteralPath deliverable -Filter '*-full.nupkg' -File)
+          if($pkg.Count-ne1){throw 'Missing exact candidate package'}
+          $out=(New-Item -ItemType Directory -Path public-updater-proof -Force).FullName
+          & pwsh -STA -NoProfile -File scripts/ci/bd-rf-public-updater-smoke.ps1 -PackagePath $pkg[0].FullName -OutputDirectory $out
+          $json=Join-Path $out 'public-updater-proof.json'
+          if($LASTEXITCODE -or !(Test-Path -LiteralPath $json) -or !(Get-Content -LiteralPath $json -Raw|ConvertFrom-Json).pass){throw 'Public updater GUI proof failed'}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: bd-1312-regression-rerun-${{ matrix.scenario }}
+          path: |
+            deliverable/build-proof.json
+            context-menu-proof/
+            public-updater-proof/
+            ui-proof/
+          if-no-files-found: error
+          retention-days: 7
