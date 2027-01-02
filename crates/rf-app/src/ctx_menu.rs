@@ -2082,7 +2082,9 @@ fn invoke_toolbar_template(me: &Me, dir: PathBuf, path: Vec<NewTemplateKey>, cx:
 
 #[cfg(all(test, windows))]
 mod toolbar_new_cache_tests {
-    use super::*;
+    use super::{NEW_CACHE_LIMIT, NEW_CACHE_TTL, NewLoadStart, NewTemplateCache, NewTemplateKey, clear_session_ids, fresh_new_id};
+    use rf_win::ctxmenu::ShellItem;
+    use std::{path::PathBuf, rc::Rc};
 
     fn shell_row(label: &str, verb: &str, id: u32) -> ShellItem {
         ShellItem {
