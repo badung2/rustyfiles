@@ -1003,6 +1003,7 @@ fn save_and_quit(cx: &mut App) {
     #[cfg(windows)]
     workspace::stop_argus(cx);
     cx.global::<settings::Settings>().clone().save();
+    layouts::flush_at_exit(cx);
     // the search index keeps its place in the change journal (or its changes): the next start
     // then catches up instead of walking the drives; bounded, quitting must not hang on it
     let (tx, rx) = std::sync::mpsc::channel();
@@ -2215,6 +2216,8 @@ pub fn main() {
         // (names the way Explorer orders them: pinyin on a Chinese Windows, accents beside their
         // base letter, issue 1071)
         rf_core::sort::set_char_collator(rf_win::collate::compare_chars);
+        #[cfg(windows)]
+        rf_core::sort::set_type_comparator(rf_win::fileinfo::compare_type_extensions);
         // eski kod sayfalı metinlerin tahmini: Türkçe olmayan sistemde Türkçe ipucu verilmez
         if !rf_win::encoding::user_locale_is_turkish() {
             rf_core::textload::set_locale_hint(None);

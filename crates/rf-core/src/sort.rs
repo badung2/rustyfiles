@@ -122,7 +122,7 @@ impl SortSpec {
     /// Compares two entries by their own fields. The keys that need a value made beforehand
     /// (`Tag`, `Path`: see [`SortSpec::compare_ranked`]) fall back to the name here.
     pub fn compare(&self, a: &Entry, b: &Entry) -> Ordering {
-        self.compare_with(a, b, || natural_cmp(a.shown(), b.shown()))
+        self.compare_with(a, b, || listing_name_cmp(a.shown(), b.shown()))
     }
 
     /// [`compare`](Self::compare) with the order of the two names handed in: `names` is asked
@@ -140,17 +140,24 @@ impl SortSpec {
             SortKey::Modified => a.modified_ms.cmp(&b.modified_ms),
             SortKey::Created => a.created_ms.cmp(&b.created_ms),
             SortKey::Size => a.size.cmp(&b.size),
-            SortKey::Type => a.ext.cmp(&b.ext),
+            SortKey::Type => type_cmp(a, b),
             SortKey::Sync => crate::sortkeys::sync_rank(a).cmp(&crate::sortkeys::sync_rank(b)),
         };
-        self.directed(primary.then_with(names))
+        let tie = self.directed_name_tie();
+        self.directed(primary).then_with(|| if tie { self.directed(names()) } else { names() })
+    }
+
+    /// Explorer keeps name ties ascending for dates and sizes, in both directions. Name and Type
+    /// reverse all name comparisons; the other layouts keep their existing rules.
+    fn directed_name_tie(&self) -> bool {
+        !cfg!(windows) || !matches!(self.key, SortKey::Modified | SortKey::Created | SortKey::Size)
     }
 
     /// [`compare`](Self::compare) by the key alone, without breaking ties by name: entries the
     /// key cannot tell apart compare equal, so a second sort can order them (the items inside
     /// one group of a grouped list, sorted by the column the user picked).
     pub fn compare_key(&self, a: &Entry, b: &Entry) -> Ordering {
-        self.compare_key_with(a, b, || natural_cmp(a.shown(), b.shown()))
+        self.compare_key_with(a, b, || listing_name_cmp(a.shown(), b.shown()))
     }
 
     /// [`compare_key`](Self::compare_key) with the order of the two names handed in, for a
@@ -167,7 +174,7 @@ impl SortSpec {
             SortKey::Modified => a.modified_ms.cmp(&b.modified_ms),
             SortKey::Created => a.created_ms.cmp(&b.created_ms),
             SortKey::Size => a.size.cmp(&b.size),
-            SortKey::Type => a.ext.cmp(&b.ext),
+            SortKey::Type => type_cmp(a, b),
             SortKey::Sync => crate::sortkeys::sync_rank(a).cmp(&crate::sortkeys::sync_rank(b)),
         };
         self.directed(primary)
@@ -177,7 +184,7 @@ impl SortSpec {
     /// entry: `ra`, `rb`). A tag sort keeps the entries without a tag ([`crate::sortkeys::NO_RANK`])
     /// last in both directions, the way folders stay first; ties are broken by name.
     pub fn compare_ranked(&self, a: &Entry, ra: u32, b: &Entry, rb: u32) -> Ordering {
-        self.compare_ranked_with(a, ra, b, rb, || natural_cmp(a.shown(), b.shown()))
+        self.compare_ranked_with(a, ra, b, rb, || listing_name_cmp(a.shown(), b.shown()))
     }
 
     /// [`compare_ranked`](Self::compare_ranked) with the order of the two names handed in (see
@@ -234,7 +241,7 @@ impl SortSpec {
             sort_big(idx, |&x, &y| self.compare(&entries[x as usize], &entries[y as usize]));
             return;
         }
-        let keys = NameKeys::new(entries, idx, COLLATOR.get().copied());
+        let keys = NameKeys::with_mode(entries, idx, COLLATOR.get().copied(), cfg!(windows));
         sort_big(idx, |&x, &y| {
             let (a, b) = (&entries[x as usize], &entries[y as usize]);
             self.compare_with(a, b, || keys.compare(x, y, a, b))
@@ -248,7 +255,7 @@ impl SortSpec {
             return self.sort_indices(entries, idx);
         }
         let rank = |i: u32| ranks.get(i as usize).copied().unwrap_or(crate::sortkeys::NO_RANK);
-        let keys = NameKeys::new(entries, idx, COLLATOR.get().copied());
+        let keys = NameKeys::with_mode(entries, idx, COLLATOR.get().copied(), cfg!(windows));
         sort_big(idx, |&x, &y| {
             let (a, b) = (&entries[x as usize], &entries[y as usize]);
             self.compare_ranked_with(a, rank(x), b, rank(y), || keys.compare(x, y, a, b))
@@ -319,13 +326,19 @@ struct NameKeys {
     /// fills it).
     others: Vec<char>,
     collate: Option<fn(char, char) -> Ordering>,
+    whole_name: bool,
 }
 
 const NO_KEY: (u32, u32) = (u32::MAX, 0);
 
 impl NameKeys {
+    #[cfg(test)]
     fn new(entries: &[Entry], idx: &[u32], collate: Option<fn(char, char) -> Ordering>) -> Self {
-        let mut keys = NameKeys { weights: Vec::new(), spans: vec![NO_KEY; entries.len()], others: Vec::new(), collate };
+        Self::with_mode(entries, idx, collate, false)
+    }
+
+    fn with_mode(entries: &[Entry], idx: &[u32], collate: Option<fn(char, char) -> Ordering>, whole_name: bool) -> Self {
+        let mut keys = NameKeys { weights: Vec::new(), spans: vec![NO_KEY; entries.len()], others: Vec::new(), collate, whole_name };
         if !spread(idx.len()) {
             for &i in idx {
                 if let Some(e) = entries.get(i as usize) {
@@ -341,7 +354,7 @@ impl NameKeys {
         let pieces: Vec<(NameKeys, Vec<(u32, u32, u32)>)> = idx
             .par_chunks(KEY_PIECE)
             .map(|chunk| {
-                let mut piece = NameKeys { weights: Vec::new(), spans: Vec::new(), others: Vec::new(), collate };
+                let mut piece = NameKeys { weights: Vec::new(), spans: Vec::new(), others: Vec::new(), collate, whole_name };
                 let mut spans = Vec::with_capacity(chunk.len());
                 for &i in chunk {
                     if let Some(e) = entries.get(i as usize) {
@@ -370,6 +383,10 @@ impl NameKeys {
     }
 
     fn push_key(&mut self, name: &str) {
+        if self.whole_name {
+            self.push_part(name);
+            return;
+        }
         let (stem, extension) = split_name(name);
         self.push_part(stem);
         self.weights.push(STEM_END);
@@ -411,7 +428,7 @@ impl NameKeys {
     /// The order [`natural_cmp`] gives `a` and `b` (entries `x` and `y`).
     fn compare(&self, x: u32, y: u32, a: &Entry, b: &Entry) -> Ordering {
         let (Some((sa, ka)), Some((sb, kb))) = (self.key(x), self.key(y)) else {
-            return natural_cmp_inner(self.collate, a.shown(), b.shown());
+            return name_cmp_with_mode(self.collate, a.shown(), b.shown(), self.whole_name);
         };
         let by_weights = match ka.iter().zip(kb).position(|(p, q)| p != q) {
             Some(i) => {
@@ -517,7 +534,7 @@ impl SortSpec {
     /// ordered by name, ascending, so the order is the same on every sort. With `then` empty this
     /// is `compare`.
     pub fn compare_then(&self, then: &SortThen, a: &Entry, b: &Entry) -> Ordering {
-        self.compare_then_with(then, a, b, || natural_cmp(a.shown(), b.shown()))
+        self.compare_then_with(then, a, b, || listing_name_cmp(a.shown(), b.shown()))
     }
 
     /// [`compare_then`](Self::compare_then) with the order of the two names handed in, so a
@@ -551,7 +568,7 @@ impl SortSpec {
             sort_big(idx, |&x, &y| self.compare_then(then, &entries[x as usize], &entries[y as usize]));
             return;
         }
-        let keys = NameKeys::new(entries, idx, COLLATOR.get().copied());
+        let keys = NameKeys::with_mode(entries, idx, COLLATOR.get().copied(), cfg!(windows));
         sort_big(idx, |&x, &y| {
             let (a, b) = (&entries[x as usize], &entries[y as usize]);
             self.compare_then_with(then, a, b, || keys.compare(x, y, a, b))
@@ -580,6 +597,36 @@ pub fn set_char_collator(collate: fn(char, char) -> Ordering) {
 /// caches its key).
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     natural_cmp_inner(COLLATOR.get().copied(), a, b)
+}
+
+/// Folder-list sort on Windows uses the whole filename, like Explorer's filesystem view.
+fn listing_name_cmp(a: &str, b: &str) -> Ordering {
+    name_cmp_with_mode(COLLATOR.get().copied(), a, b, cfg!(windows))
+}
+
+fn name_cmp_with_mode(collate: Option<fn(char, char) -> Ordering>, a: &str, b: &str, whole: bool) -> Ordering {
+    if whole {
+        natural_cmp_part(collate, a, b).then_with(|| a.cmp(b))
+    } else {
+        natural_cmp_inner(collate, a, b)
+    }
+}
+
+static TYPE_COMPARE: OnceLock<fn(&str, &str) -> Ordering> = OnceLock::new();
+
+/// Installs the platform's registered file-type label comparison once, at app startup.
+pub fn set_type_comparator(compare: fn(&str, &str) -> Ordering) {
+    let _ = TYPE_COMPARE.set(compare);
+}
+
+fn type_cmp(a: &Entry, b: &Entry) -> Ordering {
+    if a.ext == b.ext {
+        Ordering::Equal
+    } else if let Some(compare) = TYPE_COMPARE.get() {
+        compare(&a.ext, &b.ext)
+    } else {
+        a.ext.cmp(&b.ext)
+    }
 }
 
 /// [`natural_cmp`] with the collation handed in: a platform crate's tests sort through their own
@@ -1329,6 +1376,41 @@ mod tests {
     /// The chain after a sort by size (what most of these tests sort by).
     fn then_of(list: &[(SortKey, SortDir)]) -> SortThen {
         SortThen::from_list(SortKey::Size, list)
+    }
+
+    #[test]
+    fn explorer_whole_name_mode_orders_the_extension_after_the_copy_suffix_and_keeps_numeric_order() {
+        let names = ["A.zip", "file10.txt", "한글", "A (2).zip", "file2.txt"];
+        let entries: Vec<_> = names.iter().map(|n| e(n, EntryKind::File, 0, 0)).collect();
+        let mut idx: Vec<u32> = (0..entries.len() as u32).collect();
+        let keys = NameKeys::with_mode(&entries, &idx, None, true);
+        sort_big(&mut idx, |&i, &j| keys.compare(i, j, &entries[i as usize], &entries[j as usize]));
+        assert_eq!(idx, [3, 0, 4, 1, 2]);
+        for pair in idx.windows(2) {
+            assert_eq!(name_cmp_with_mode(None, names[pair[0] as usize], names[pair[1] as usize], true), Ordering::Less);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explorer_date_and_size_ties_stay_ascending_in_both_directions() {
+        let es = [
+            e("A.zip", EntryKind::File, 5, 1),
+            e("A (2).zip", EntryKind::File, 5, 1),
+            e("z-dir", EntryKind::Dir, 0, 2),
+            e("a-dir", EntryKind::Dir, 0, 3),
+            e("B.txt", EntryKind::File, 4, 0),
+        ];
+        for key in [SortKey::Modified, SortKey::Size] {
+            let asc = SortSpec { key, ..SortSpec::default() };
+            let desc = SortSpec { key, dir: SortDir::Desc, dirs_first: false, files_first: true };
+            assert_eq!(order(&asc, &SortThen::NONE, &es), if key == SortKey::Modified {
+                ["z-dir", "a-dir", "B.txt", "A (2).zip", "A.zip"]
+            } else {
+                ["a-dir", "z-dir", "B.txt", "A (2).zip", "A.zip"]
+            });
+            assert_eq!(order(&desc, &SortThen::NONE, &es), ["A (2).zip", "A.zip", "B.txt", "a-dir", "z-dir"]);
+        }
     }
 
     #[test]

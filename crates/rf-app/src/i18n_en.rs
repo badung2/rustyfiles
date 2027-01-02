@@ -1526,6 +1526,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Grup seçenekleri", "Group options"),
     ("Masaüstü, İndirilenler, Belgeler, Resimler, Müzik ve Videolar sabitlenenlerden ayrı, kendi bölümlerinde", "Desktop, Downloads, Documents, Pictures, Music and Videos in a section of their own, apart from the pinned folders"),
     ("Her klasörde aynı düzen ve sıralama", "Same layout and sorting in every folder"),
+    ("Her klasörde aynı görünüm", "Same view in every folder"),
+    ("Düzen paylaşılır, sıralama her klasör için ayrı hatırlanır.", "Shares the view layout. Each folder remembers its own sort."),
     ("Aşağıdaki varsayılanlar her klasörün düzeni olur. Düzenini değiştirdiğiniz klasörler, bunu açana ya da “Bunları şimdi her klasöre uygula”yı kullanana kadar kendi düzenini korur.", "The defaults below become every folder's layout. Folders you changed keep theirs until you turn this on or use “Apply these to every folder now”."),
     ("Yeni klasörlerin düzeni", "Layout for new folders"),
     ("Uyarlanabilir: çoğunlukla resim/video olan klasörler ızgarada açılır.", "Adaptive: folders that mostly contain images or videos open in grid view."),

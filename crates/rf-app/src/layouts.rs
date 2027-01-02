@@ -23,6 +23,8 @@ pub struct FolderLayout {
     pub dirs_first: bool,
     #[serde(default)]
     pub files_first: bool,
+    /// A saved folder order already uses the current direction rule; older records did not.
+    pub explorer_order: bool,
     /// "Size" slider: Details row height / grid tile size (indices).
     #[serde(default = "default_row")]
     pub row_size: u8,
@@ -53,6 +55,8 @@ struct FolderLayoutFile {
     dirs_first: bool,
     #[serde(default)]
     files_first: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    explorer_order: bool,
     #[serde(default = "default_row")]
     row_size: u8,
     #[serde(default = "default_grid")]
@@ -82,6 +86,7 @@ impl From<FolderLayout> for FolderLayoutFile {
             desc: l.desc,
             dirs_first: l.dirs_first,
             files_first: l.files_first,
+            explorer_order: l.explorer_order,
             row_size: l.row_size,
             grid_size: l.grid_size,
             group: l.group,
@@ -104,6 +109,7 @@ impl From<FolderLayoutFile> for FolderLayout {
             desc: f.desc,
             dirs_first: f.dirs_first,
             files_first: f.files_first,
+            explorer_order: f.explorer_order,
             row_size: f.row_size,
             grid_size: f.grid_size,
             group: f.group,
@@ -112,6 +118,19 @@ impl From<FolderLayoutFile> for FolderLayout {
             photo_group_off: f.photo_group_off,
             pinned: f.pinned,
         }
+    }
+}
+
+impl FolderLayout {
+    /// In shared-view mode, only copy the folder's sort (including the full Shift+click chain).
+    pub fn copy_sort_from(&mut self, from: &Self) {
+        self.sort = from.sort;
+        self.desc = from.desc;
+        self.dirs_first = from.dirs_first;
+        self.files_first = from.files_first;
+        self.explorer_order = from.explorer_order;
+        self.then = from.then;
+        self.sort_property.clone_from(&from.sort_property);
     }
 }
 
@@ -137,6 +156,7 @@ enum WriteJob {
     Columns(std::path::PathBuf, HashMap<String, crate::settings::ColumnPrefs>),
     FolderDefaults(std::path::PathBuf, HashMap<String, FolderDefault>),
     Folds(std::path::PathBuf, HashMap<String, FoldedGroups>),
+    Barrier(mpsc::Sender<()>),
 }
 
 fn write_job(job: WriteJob) -> Result<(), String> {
@@ -145,6 +165,7 @@ fn write_job(job: WriteJob) -> Result<(), String> {
         WriteJob::Columns(path, map) => (path, serde_json::to_vec(&map)),
         WriteJob::FolderDefaults(path, map) => (path, serde_json::to_vec(&map)),
         WriteJob::Folds(path, map) => (path, serde_json::to_vec(&map)),
+        WriteJob::Barrier(done) => { let _ = done.send(()); return Ok(()); }
     };
     let text = text.map_err(|e| format!("{}: {e}", path.display()))?;
     if let Some(dir) = path.parent() {
@@ -177,11 +198,31 @@ fn write_later(job: WriteJob) {
     }
 }
 
+/// Save a sort changed just before Exit or an update restart. Use the same writer so an
+/// older queued snapshot cannot replace this one. Windows are already hidden at this point.
+pub fn flush_at_exit(cx: &App) {
+    if !cx.has_global::<Layouts>() {
+        return;
+    }
+    let layouts = cx.global::<Layouts>();
+    if let Some(path) = file().filter(|_| layouts.dirty_gen != 0) {
+        write_later(WriteJob::Layouts(path, layouts.map.clone()));
+        let (done, wait) = mpsc::channel();
+        write_later(WriteJob::Barrier(done));
+        if wait.recv_timeout(std::time::Duration::from_millis(300)).is_err() {
+            log::warn!("layout: exit flush timed out");
+        }
+    }
+}
+
 fn file() -> Option<std::path::PathBuf> {
     crate::settings::app_dir().map(|d| d.join("layouts.json"))
 }
 
 fn key(p: &Path) -> String {
+    if let Some(remote) = rf_core::hyperdrive::CloudPath::parse(p) {
+        return remote.address().to_string_lossy().into_owned();
+    }
     p.to_string_lossy().trim_end_matches('\\').to_lowercase()
 }
 
@@ -269,7 +310,7 @@ pub fn set(path: &Path, layout: FolderLayout, cx: &mut App) {
     if s.map.get(&key(path)) == Some(&layout) {
         return;
     }
-    if s.map.len() >= MAX {
+    if s.map.len() >= MAX && !s.map.contains_key(&key(path)) {
         evict_half(&mut s.map);
     }
     s.map.insert(key(path), layout);
@@ -555,6 +596,10 @@ fn covering_in(map: &HashMap<String, FolderDefault>, k: &str) -> Option<(String,
 
 /// The key of the folder that holds the one of `k`. A path of Linux or macOS is divided by slashes and ends at the root (`/`).
 fn parent_key(k: &str) -> Option<&str> {
+    if rf_core::hyperdrive::is_cloud(Path::new(k)) {
+        let remote = k["rclone:".len()..].find(':')? + "rclone:".len() + 1;
+        return if remote == k.len() { None } else { Some(&k[..k.rfind('/').unwrap_or(remote)]) };
+    }
     if !k.starts_with('/') {
         return k.rfind('\\').filter(|&i| i > 0).map(|i| &k[..i]);
     }
@@ -689,7 +734,7 @@ mod tests {
     use super::{FolderDefault, FolderLayout, MAX, WriteJob, apply_order, covering_columns_in, covering_in, default_grid, default_row, evict_half, folds_of, forget_folders, put_capped, put_folds, rekey, write_job, write_jobs};
 
     fn layout(sort: SortKey) -> FolderLayout {
-        FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, row_size: 1, grid_size: 2, group: 0, then: rf_core::SortThen::NONE, sort_property: None, group_property: None, photo_group_off: false, pinned: false }
+        FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, explorer_order: true, row_size: 1, grid_size: 2, group: 0, then: rf_core::SortThen::NONE, sort_property: None, group_property: None, photo_group_off: false, pinned: false }
     }
 
     #[test]
@@ -706,6 +751,44 @@ mod tests {
         // all of them opened again: nothing is kept
         assert!(put_folds(&mut map, dir, 3, &HashSet::new()));
         assert!(map.is_empty());
+    }
+
+    #[test]
+    fn folder_sorts_survive_serialization_without_sharing_the_view_or_group() {
+        let a = super::key(Path::new(r"C:\fixture\A"));
+        let b = super::key(Path::new(r"C:\fixture\B"));
+        let mut shared = layout(SortKey::Name);
+        shared.view = 5;
+        shared.group = 3;
+        let mut a_sort = layout(SortKey::Modified);
+        a_sort.files_first = true;
+        a_sort.dirs_first = false;
+        let mut b_sort = layout(SortKey::Name);
+        b_sort.desc = false;
+        let mut map = HashMap::from([(a.clone(), a_sort.clone()), (b.clone(), b_sort.clone())]);
+        let disk = serde_json::to_string(&map).unwrap();
+        map = serde_json::from_str(&disk).unwrap();
+        assert_eq!(super::key(Path::new(r"c:\FIXTURE\a\")), a);
+        assert_eq!(map[&a], a_sort);
+        assert_eq!(map[&b], b_sort);
+        let mut shown = shared.clone();
+        shown.copy_sort_from(&map[&a]);
+        assert_eq!((shown.sort, shown.desc, shown.dirs_first, shown.files_first), (SortKey::Modified, true, false, true));
+        shown.copy_sort_from(&map[&b]);
+        assert_eq!((shown.sort, shown.desc, shown.view, shown.group), (SortKey::Name, false, shared.view, shared.group));
+    }
+
+    #[test]
+    fn sftp_case_sensitive_folders_do_not_share_a_layout() {
+        let a = super::key(Path::new("rclone:Work:Photos/A"));
+        let b = super::key(Path::new("rclone:Work:Photos/a"));
+        assert_ne!(a, b);
+        assert_eq!(super::key(Path::new(r"RCLONE:Work:\Photos\A\")), a);
+        assert_eq!(super::parent_key(&a), Some("rclone:Work:Photos"));
+        assert_eq!(super::parent_key("rclone:Work:Photos"), Some("rclone:Work:"));
+        let disk = serde_json::to_string(&HashMap::from([(a.clone(), layout(SortKey::Name)), (b.clone(), layout(SortKey::Size))])).unwrap();
+        let restored: HashMap<String, FolderLayout> = serde_json::from_str(&disk).unwrap();
+        assert_eq!((restored[&a].sort, restored[&b].sort), (SortKey::Name, SortKey::Size));
     }
 
     #[test]
@@ -760,10 +843,13 @@ mod tests {
         for sort in [SortKey::Name, SortKey::Modified, SortKey::Size] {
             tx.send(WriteJob::Layouts(file.clone(), HashMap::from([("c:\\a".into(), layout(sort))]))).unwrap();
         }
-        drop(tx);
-        worker.join().unwrap();
+        let (done, waited) = std::sync::mpsc::channel();
+        tx.send(WriteJob::Barrier(done)).unwrap();
+        waited.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
         let saved: HashMap<String, FolderLayout> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(saved["c:\\a"].sort, SortKey::Size);
+        drop(tx);
+        worker.join().unwrap();
         assert!(write_job(WriteJob::Layouts(file.join("invalid.json"), HashMap::new())).is_err());
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(dir).unwrap();

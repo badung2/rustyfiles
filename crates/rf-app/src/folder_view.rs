@@ -6288,6 +6288,7 @@ impl FolderView {
             desc: property_sort.as_ref().map_or(self.sort.dir, |(_, dir)| *dir) == SortDir::Desc,
             dirs_first: self.sort.dirs_first,
             files_first: self.sort.files_first,
+            explorer_order: true,
             row_size: self.row_size,
             grid_size: self.grid_size,
             group: self.group.index(),
@@ -6324,6 +6325,8 @@ impl FolderView {
             let s = cx.global::<crate::settings::Settings>().clone();
             let shared = crate::layouts::get(std::path::Path::new(SHARED_LAYOUT), cx).unwrap_or_else(|| default_shared_layout(&s));
             self.apply_layout_values(shared, false, cx);
+            let (own, _) = folder_layout_for(&p, &s, cx);
+            self.apply_layout_sort(&own, &s);
             self.restore_layout_properties(cx);
             self.sortx_ensure(cx);
             if !self.sortx_must_wait() {
@@ -6460,21 +6463,46 @@ impl FolderView {
         cx.notify();
     }
 
+    /// The shared-view option must not pass a sort change on to other folders or panes.
+    fn remember_sort(&mut self, cx: &mut Context<Self>) {
+        let s = cx.global::<crate::settings::Settings>().clone();
+        if s.sync_layout
+            && let Some(p) = own_layout_key(self.location())
+            && !crate::layouts::is_pinned(&p, cx)
+        {
+            let (mut own, _) = folder_layout_for(&p, &s, cx);
+            own.copy_sort_from(&self.layout_now());
+            self.adaptive_pending = false;
+            self.pending_layout_properties = None;
+            crate::layouts::set(&p, own, cx);
+        } else {
+            self.remember_layout(cx);
+        }
+    }
+
     /// Per-folder memory: the user changed the view, sort or grouping of this folder.
     fn remember_layout(&mut self, cx: &mut Context<Self>) {
         self.adaptive_pending = false;
         self.pending_layout_properties = None;
         // "the same layout in all folders": one layout, kept for every new tab and the next start (Threads report: the size went back
         // to the second step after a restart; nothing was saved at all)
-        if cx.global::<crate::settings::Settings>().sync_layout {
-            if let Some(p) = own_layout_key(self.location()).filter(|p| crate::layouts::is_pinned(p, cx)) {
+        let s = cx.global::<crate::settings::Settings>();
+        if s.sync_layout {
+            let fallback = default_shared_layout(s);
+            let here = own_layout_key(self.location());
+            if let Some(p) = here.as_ref().filter(|p| crate::layouts::is_pinned(p, cx)) {
                 let mut l = self.layout_now();
                 l.pinned = true;
-                crate::layouts::set(&p, l, cx);
+                crate::layouts::set(p, l, cx);
                 return;
             }
-            let l = self.layout_now();
-            crate::layouts::set(std::path::Path::new(SHARED_LAYOUT), l, cx);
+            let key = Path::new(SHARED_LAYOUT);
+            let mut l = self.layout_now();
+            if here.is_some() {
+                let prior = crate::layouts::get(key, cx).unwrap_or(fallback);
+                l.copy_sort_from(&prior);
+            }
+            crate::layouts::set(key, l, cx);
             return;
         }
         match self.location().clone() {
@@ -6543,13 +6571,13 @@ impl FolderView {
         // (issue 3590): a folder's own remembered columns above cover only that folder, and a
         // default without columns of its own leaves these as they were
         self.own_cols = (!s.sync_layout || pinned_layout.is_some())
-            .then_some(here)
+            .then_some(here.as_deref())
             .flatten()
-            .and_then(|p| match crate::layouts::columns(&p, cx) {
+            .and_then(|p| match crate::layouts::columns(p, cx) {
                 Some(c) => Some(c),
                 // (a folder kept apart from the shared layout has the columns it was given, or those of Settings)
                 None if s.sync_layout => None,
-                None => crate::layouts::covering_default_columns(&p, cx),
+                None => crate::layouts::covering_default_columns(p, cx),
             })
             .map(|mut c| {
                 c.follow_settings(&s.columns);
@@ -6563,12 +6591,15 @@ impl FolderView {
                 return;
             }
             let leaving_pinned = std::mem::replace(&mut self.using_pinned_layout, false);
-            // the tab keeps its own from folder to folder; a new tab (and every tab at a start) begins with the shared one
+            // The tab keeps its shared view from folder to folder; the sort is restored separately below.
             if first || leaving_pinned {
                 let l = crate::layouts::get(std::path::Path::new(SHARED_LAYOUT), cx).unwrap_or_else(|| default_shared_layout(&s));
                 self.apply_layout_values(l, false, cx);
             } else {
                 self.pending_layout_properties = Some((self.props.stored_sort().map(|(name, _)| name), self.props.stored_group()));
+            }
+            if let Some(p) = here {
+                self.apply_layout_sort(&folder_layout_for(&p, &s, cx).0, &s);
             }
             return;
         }
@@ -6591,22 +6622,16 @@ impl FolderView {
         self.apply_layout_values(l, adaptive, cx);
     }
 
-    /// The order a side column of the Columns view is listed in: the one its folder gets when it is opened (its own remembered
-    /// layout, or the adaptive one), or the tab's when one layout is used for every folder.
+    /// The order a side column gets when its folder is opened, whether or not layouts are shared.
     fn column_sort(&self, dir: &Path, cx: &mut App) -> SortSpec {
         let s = cx.global::<crate::settings::Settings>().clone();
-        if s.sync_layout {
-            if let Some(l) = crate::layouts::pinned(dir, cx) {
-                return SortSpec { key: visible_sort_key(l.sort), dir: if l.desc { SortDir::Desc } else { SortDir::Asc }, dirs_first: l.dirs_first, files_first: l.files_first };
-            }
-            return self.sort;
-        }
         let (l, _) = folder_layout_for(dir, &s, cx);
-        SortSpec { key: visible_sort_key(l.sort), dir: if l.desc { SortDir::Desc } else { SortDir::Asc }, dirs_first: l.dirs_first, files_first: l.files_first }
+        layout_sort_spec(&l, &s)
     }
 
     fn apply_layout_values(&mut self, l: crate::layouts::FolderLayout, adaptive: bool, cx: &mut Context<Self>) {
-        self.pending_layout_properties = Some((l.sort_property, l.group_property));
+        self.pending_layout_properties = Some((None, l.group_property.clone()));
+        self.apply_layout_sort(&l, cx.global());
         self.view_mode = match l.view {
             1 | 3 | 4 | 5 => ViewMode::Grid,
             2 => ViewMode::Columns,
@@ -6618,10 +6643,6 @@ impl FolderView {
             5 => GridStyle::Photos,
             _ => GridStyle::Tiles,
         };
-        self.sort = SortSpec { key: visible_sort_key(l.sort), dir: if l.desc { SortDir::Desc } else { SortDir::Asc }, dirs_first: l.dirs_first, files_first: l.files_first };
-        // (a sort by tag or path has no further keys: its order is made from ranks)
-        self.sort_then = if l.sort.needs_ranks() { SortThen::NONE } else { l.then };
-        self.sorted_cache = None;
         self.row_size = l.row_size.min(ROW_SIZES.len() as u8 - 1);
         self.grid_size = l.grid_size.min(GRID_SIZES.len() as u8 - 1);
         self.group = match GroupBy::from_index(l.group) {
@@ -6635,6 +6656,16 @@ impl FolderView {
             self.refresh_tag_snap(cx);
         }
         self.adaptive_pending = adaptive;
+    }
+
+    fn apply_layout_sort(&mut self, l: &crate::layouts::FolderLayout, s: &crate::settings::Settings) {
+        self.sort = layout_sort_spec(l, s);
+        // (a sort by tag or path has no further keys: its order is made from ranks)
+        self.sort_then = if l.sort.needs_ranks() { SortThen::NONE } else { l.then };
+        self.sorted_cache = None;
+        if let Some((sort, _)) = &mut self.pending_layout_properties {
+            sort.clone_from(&l.sort_property);
+        }
     }
 
     fn restore_layout_properties(&mut self, cx: &mut Context<Self>) {
@@ -6687,6 +6718,7 @@ fn folder_layout_from_settings(p: &Path, s: &crate::settings::Settings) -> (crat
                         desc: if grid { s.default_sort_desc } else { true },
                         dirs_first: folder_order(s, !grid || s.default_sort_desc).0,
                         files_first: folder_order(s, !grid || s.default_sort_desc).1,
+                        explorer_order: true,
                         row_size: s.default_row_size.min(ROW_SIZES.len() as u8 - 1),
                         grid_size: s.default_grid_size.min(GRID_SIZES.len() as u8 - 1),
                         group: if grid { crate::settings_view::group_ix(&s.default_group) as u8 } else { 3 },
@@ -6719,6 +6751,7 @@ fn default_shared_layout(s: &crate::settings::Settings) -> crate::layouts::Folde
         desc: s.default_sort_desc,
         dirs_first: folder_order(s, s.default_sort_desc).0,
         files_first: folder_order(s, s.default_sort_desc).1,
+        explorer_order: true,
         row_size: s.default_row_size.min(ROW_SIZES.len() as u8 - 1),
         grid_size: s.default_grid_size.min(GRID_SIZES.len() as u8 - 1),
         group: crate::settings_view::group_ix(&s.default_group) as u8,
@@ -7030,7 +7063,7 @@ impl FolderView {
         if !self.sortx_must_wait() {
             self.rebuild_after_sort(cx);
         }
-        self.remember_layout(cx);
+        self.remember_sort(cx);
         cx.notify();
     }
 
@@ -7063,7 +7096,7 @@ impl FolderView {
         if !self.sortx_must_wait() {
             self.rebuild_after_sort(cx);
         }
-        self.remember_layout(cx);
+        self.remember_sort(cx);
         cx.notify();
     }
 
@@ -7082,7 +7115,7 @@ impl FolderView {
         self.sorted_cache = None;
         self.measure_all_for_size_sort(cx);
         self.rebuild_after_sort(cx);
-        self.remember_layout(cx);
+        self.remember_sort(cx);
         cx.notify();
     }
 
@@ -11723,6 +11756,8 @@ impl FolderView {
             let active = place.is_some();
             let mut d = h_flex()
                 .id(id)
+                .role(Role::ColumnHeader)
+                .aria_label(label)
                 .h_full()
                 .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.pl(px(4.)).pr_2().gap_1())
                 .when(!cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.px_2().gap_2())
@@ -15884,6 +15919,11 @@ fn folder_order(s: &crate::settings::Settings, desc: bool) -> (bool, bool) {
     if s.folders_follow_sort && desc { (files, dirs) } else { (dirs, files) }
 }
 
+fn layout_sort_spec(l: &crate::layouts::FolderLayout, s: &crate::settings::Settings) -> SortSpec {
+    let spec = SortSpec { key: visible_sort_key(l.sort), dir: if l.desc { SortDir::Desc } else { SortDir::Asc }, dirs_first: l.dirs_first, files_first: l.files_first };
+    if l.explorer_order { spec } else { folders_follow(spec, s) }
+}
+
 /// A sort the user just chose, with its folders where "folders_follow_sort" puts them; as it is with that off, and in a folder
 /// whose own choice is to mix files and folders.
 fn folders_follow(spec: SortSpec, s: &crate::settings::Settings) -> SortSpec {
@@ -17198,7 +17238,8 @@ mod rename_column_tests {
         use rf_core::{SortDir, SortKey, SortSpec};
         let mut s = crate::settings::Settings::default();
         let (up, down) = (SortSpec::default(), SortSpec { dir: SortDir::Desc, ..SortSpec::default() });
-        assert_eq!(folders_follow(down, &s), down, "off by default: the folders stay at the top");
+        s.folders_follow_sort = false;
+        assert_eq!(folders_follow(down, &s), down, "off: the folders stay at the top");
         s.folders_follow_sort = true;
         let turned = folders_follow(down, &s);
         assert!(turned.files_first && !turned.dirs_first, "Z to A: at the end");
@@ -17212,6 +17253,20 @@ mod rename_column_tests {
         s.files_first = false;
         assert_eq!(folder_order(&s, true), (false, false));
         assert!(folders_follow(down, &s).files_first, "mixed in Settings, folders first in this folder");
+    }
+
+    #[test]
+    fn a_legacy_descending_layout_adopts_explorer_order_without_changing_the_sort_key() {
+        use super::layout_sort_spec;
+        use rf_core::{SortDir, SortKey};
+        let old = r#"{"view":0,"sort":"Modified","desc":true,"dirs_first":true,"group":3}"#;
+        let mut l: crate::layouts::FolderLayout = serde_json::from_str(old).unwrap();
+        let s = crate::settings::Settings { folders_follow_sort: true, ..Default::default() };
+        let spec = layout_sort_spec(&l, &s);
+        assert_eq!((spec.key, spec.dir, spec.dirs_first, spec.files_first), (SortKey::Modified, SortDir::Desc, false, true));
+        l.explorer_order = true;
+        let spec = layout_sort_spec(&l, &s);
+        assert!(spec.dirs_first, "an explicit folder order saved by this version remains");
     }
 
     /// Issue 4639: renaming a short name in the List kept the narrow column, so the longer new name was cut off.

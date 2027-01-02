@@ -537,6 +537,7 @@ impl RecycleView {
             desc: false,
             dirs_first: true,
             files_first: false,
+            explorer_order: true,
             row_size: 1,
             grid_size: 2,
             group: group.index(),

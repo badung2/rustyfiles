@@ -1883,7 +1883,7 @@ pub struct Settings {
     pub statusbar_media_duration: bool,
 
     // ---- Layout
-    /// One layout/sort for every folder (off = each folder remembers its own).
+    /// One view layout for every folder (off = each folder remembers its whole layout). Sorting always stays per folder.
     pub sync_layout: bool,
     pub default_sort: rf_core::SortKey,
     pub default_sort_desc: bool,
@@ -1906,8 +1906,10 @@ pub struct Settings {
     /// Files before folders (ignored while `folders_first` is on).
     pub files_first: bool,
     /// A list in descending order has its folders at the end, one in ascending order at the top, as in File Explorer (issue
-    /// 5179). Off by default: the folders stay where they are.
+    /// 5179). On by default on Windows.
     pub folders_follow_sort: bool,
+    /// Whether the fork's original folder-first default has already been migrated.
+    pub bd_explorer_folder_order_migrated: bool,
     pub columns: ColumnPrefs,
 
     // ---- Files & folders
@@ -3213,7 +3215,8 @@ impl Default for Settings {
             folders_first: true,
             folders_first_by_name_only: false,
             files_first: false,
-            folders_follow_sort: false,
+            folders_follow_sort: cfg!(windows),
+            bd_explorer_folder_order_migrated: false,
             columns: ColumnPrefs::default(),
             show_system_files: false,
             show_dot_files: true,
@@ -4073,6 +4076,13 @@ impl Settings {
 
     /// Brings settings written by older versions up to date.
     pub fn migrate(&mut self) {
+        if cfg!(windows) && !self.bd_explorer_folder_order_migrated {
+            // Keep older explicit files-first/mixed settings. For the old default, use Explorer's direction rule.
+            if self.folders_first && !self.files_first && !self.folders_first_by_name_only {
+                self.folders_follow_sort = true;
+            }
+            self.bd_explorer_folder_order_migrated = true;
+        }
         // The prior default displayed recent file timestamps as relative times (e.g. 7 hours ago).
         // Existing files cannot distinguish that default from an earlier intentional selection.
         // Adopt the local system date once; keep any other format, and every later choice.

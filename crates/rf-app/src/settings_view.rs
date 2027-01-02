@@ -6381,8 +6381,8 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         card(
             p,
             L::FolderSync,
-            t!("Her klasörde aynı düzen ve sıralama"),
-            Some(t!("Aşağıdaki varsayılanlar her klasörün düzeni olur. Düzenini değiştirdiğiniz klasörler, bunu açana ya da “Bunları şimdi her klasöre uygula”yı kullanana kadar kendi düzenini korur.")),
+            t!("Her klasörde aynı görünüm"),
+            Some(t!("Düzen paylaşılır, sıralama her klasör için ayrı hatırlanır.")),
             sw("sync-layout", p, s.sync_layout, |s, v| s.sync_layout = v),
         ),
         card(

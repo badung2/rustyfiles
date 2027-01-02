@@ -3,6 +3,9 @@
 
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, RwLock};
 
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, DecryptFileW, EncryptFileW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAGS_AND_ATTRIBUTES,
@@ -141,6 +144,32 @@ pub fn opens_with(path: &Path) -> Option<String> {
 /// The name follows the Windows display language. It is `None` when Windows knows no name for the type.
 pub fn type_name(path: &Path) -> Option<String> {
     assoc_string(path, ASSOCSTR_FRIENDLYDOCNAME, PCWSTR::null())
+}
+
+/// Shell type names for the Details sort. Resolve each extension once and never open the file.
+pub fn compare_type_extensions(a: &str, b: &str) -> Ordering {
+    fn label(ext: &str) -> Arc<str> {
+        static TYPES: LazyLock<RwLock<HashMap<String, Arc<str>>>> = LazyLock::new(|| RwLock::new(HashMap::new()));
+        if let Ok(cache) = TYPES.read()
+            && let Some(label) = cache.get(ext)
+        {
+            return label.clone();
+        }
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+        use windows::Win32::UI::Shell::{SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW};
+        let name = wide(if ext.is_empty() { "file".into() } else { format!("file.{ext}") });
+        let mut info = SHFILEINFOW::default();
+        let ok = unsafe { SHGetFileInfoW(PCWSTR(name.as_ptr()), FILE_ATTRIBUTE_NORMAL, Some(&mut info), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) };
+        let value: Arc<str> = if ok == 0 { ext.into() } else { from_wide(&info.szTypeName).into() };
+        if let Ok(mut cache) = TYPES.write() {
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(ext.into(), value.clone());
+        }
+        value
+    }
+    crate::collate::compare_strs(&label(a), &label(b))
 }
 
 fn assoc_string(path: &Path, what: ASSOCSTR, verb: PCWSTR) -> Option<String> {
