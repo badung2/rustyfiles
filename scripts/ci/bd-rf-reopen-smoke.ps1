@@ -276,6 +276,7 @@ function Toggle-From-Settings([IntPtr]$Root,[string]$OldText){
     [NativeProof]::mouse_event(0x0800,0,0,4294967056,[UIntPtr]::Zero)
     Start-Sleep -Milliseconds 330
   }
+  if(!$title){Capture-Owner $Root 'missing-reopen-setting'}
   Check 'toggle_visible' ($null -ne $title)
   $b=$title.Current.BoundingRectangle
   $dpi=[NativeProof]::GetDpiForWindow($Root)/96
@@ -286,6 +287,7 @@ function Toggle-From-Settings([IntPtr]$Root,[string]$OldText){
       !$c.IsOffscreen -and $c.Name -ceq $OldText -and $cb.X -gt $b.X -and [math]::Abs(($cb.Y+$cb.Height/2)-($b.Y+$b.Height/2)) -lt (36*$dpi)
     }catch{$false}
   }|Sort-Object { [math]::Abs($_.Current.BoundingRectangle.Y-$b.Y) })
+  if(!$states.Count){Capture-Owner $Root 'reopen-setting-missing-off'}
   Check 'toggle_has_off_state' ($states.Count -ge 1)
   $state=$states[0].Current.BoundingRectangle
   $null=[NativeProof]::SetCursorPos([int]($state.Right+32*$dpi),[int]($state.Y+$state.Height/2))
@@ -337,8 +339,10 @@ try {
   Check 'toggle_default_restores_last_folder' ($w.pid -eq $id -and (Wait-Condition { On-Page 'folder' $a } 15))
   Capture-Owner $w.root 'reopen-last-folder'
 
-  $null=Launch '--settings=tabs/opening'
+  $null=Launch '--settings=tabs/opening#open_home_on_reopen'
   Check 'settings_opened' (Wait-Condition {On-Page 'settings'} 15)
+  Start-Sleep -Milliseconds 650
+  Capture-Owner $w.root 'reopen-setting-deep-link-before'
   Toggle-From-Settings $w.root 'Off'
   Check 'closing_enabled_keeps_host' (Last-Window-Closed $w.root $id)
   $null=Launch
@@ -349,7 +353,8 @@ try {
   $null=Launch ('"'+$b+'"')
   $w=Get-Main
   Check 'explicit_folder_wins_when_enabled' ($w.pid -eq $id -and (Wait-Condition { (On-Page 'folder' $b) -and (Find-El $w.root '^explicit-folder-proof(?:\.txt)?$') } 15))
-  $null=Launch
+  $forwarder=Launch
+  Check 'visible_relaunch_handover_finished' ($forwarder.WaitForExit(10000) -and $forwarder.ExitCode -eq 0)
   Check 'visible_existing_window_is_not_reset' (Wait-Condition {On-Page 'folder' $b} 8)
   Check 'close_explicit_page_keeps_host' (Last-Window-Closed $w.root $id)
   $null=Launch '--win-e'
