@@ -129,6 +129,16 @@ impl SortSpec {
     /// only where the name decides, and must give [`natural_cmp`]'s order (a sort gives it from
     /// [`NameKeys`]).
     fn compare_with(&self, a: &Entry, b: &Entry, names: impl FnOnce() -> Ordering) -> Ordering {
+        self.compare_with_policy(a, b, names, cfg!(windows))
+    }
+
+    /// Only the folder view uses the Windows Explorer sort policy. Keep the desktop's
+    /// existing filename, extension and tie direction so its saved icon arrangement is unaffected.
+    pub(crate) fn compare_desktop(&self, a: &Entry, b: &Entry) -> Ordering {
+        self.compare_with_policy(a, b, || natural_cmp(a.shown(), b.shown()), false)
+    }
+
+    fn compare_with_policy(&self, a: &Entry, b: &Entry, names: impl FnOnce() -> Ordering, explorer: bool) -> Ordering {
         if let Some(o) = self.folder_order(a, b) {
             return o;
         }
@@ -140,17 +150,13 @@ impl SortSpec {
             SortKey::Modified => a.modified_ms.cmp(&b.modified_ms),
             SortKey::Created => a.created_ms.cmp(&b.created_ms),
             SortKey::Size => a.size.cmp(&b.size),
-            SortKey::Type => type_cmp(a, b),
+            SortKey::Type => if explorer { type_cmp(a, b) } else { a.ext.cmp(&b.ext) },
             SortKey::Sync => crate::sortkeys::sync_rank(a).cmp(&crate::sortkeys::sync_rank(b)),
         };
-        let tie = self.directed_name_tie();
-        self.directed(primary).then_with(|| if tie { self.directed(names()) } else { names() })
-    }
-
-    /// Explorer keeps name ties ascending for dates and sizes, in both directions. Name and Type
-    /// reverse all name comparisons; the other layouts keep their existing rules.
-    fn directed_name_tie(&self) -> bool {
-        !cfg!(windows) || !matches!(self.key, SortKey::Modified | SortKey::Created | SortKey::Size)
+        // Explorer keeps name ties ascending for dates and sizes in both directions. The
+        // desktop and other platforms still reverse every part of the comparison.
+        let directed_tie = !explorer || !matches!(self.key, SortKey::Modified | SortKey::Created | SortKey::Size);
+        self.directed(primary).then_with(|| if directed_tie { self.directed(names()) } else { names() })
     }
 
     /// [`compare`](Self::compare) by the key alone, without breaking ties by name: entries the

@@ -336,15 +336,15 @@ mod tests {
         let baseline = toml::Table::try_from(Settings::parse_lenient_pub(text).unwrap()).unwrap();
         let mine = toml::Table::try_from(Settings::parse_migrated(text).unwrap()).unwrap();
         // (`adaptive_offered`, `background_offered`, `flight_offered`, `seasonal_reset_done` and `sidebar_devices_split`, plus
-        // BD Explorer's date, search and drive-tree default markers, are other migrations' own changes, not part of this story.)
+        // BD Explorer's date, search, drive-tree and folder-order default markers, are other migrations' own changes, not part of this story.)
         // Confirm these markers were written without weakening the exact dock-field assertion below.
-        for marker in ["date_format_default_migrated", "search_as_you_type_offered", "sidebar_tree_offered"] {
+        for marker in ["date_format_default_migrated", "search_as_you_type_offered", "sidebar_tree_offered", "bd_explorer_folder_order_migrated"] {
             assert_eq!(baseline[marker].as_bool(), Some(false));
             assert_eq!(mine[marker].as_bool(), Some(true));
         }
         let mut changed: Vec<&str> = mine
             .iter()
-            .filter(|(k, v)| baseline.get(k.as_str()) != Some(*v) && !["adaptive_offered", "background_offered", "flight_offered", "seasonal_reset_done", "sidebar_devices_split", "date_format_default_migrated", "search_as_you_type_offered", "sidebar_tree_offered"].contains(&k.as_str()))
+            .filter(|(k, v)| baseline.get(k.as_str()) != Some(*v) && !["adaptive_offered", "background_offered", "flight_offered", "seasonal_reset_done", "sidebar_devices_split", "date_format_default_migrated", "search_as_you_type_offered", "sidebar_tree_offered", "bd_explorer_folder_order_migrated"].contains(&k.as_str()))
             .map(|(k, _)| k.as_str())
             .collect();
         changed.sort_unstable();

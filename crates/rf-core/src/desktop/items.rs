@@ -370,7 +370,7 @@ pub fn sort_items(items: &mut [DesktopItem], key: SortKey, dir: SortDir) {
         (Origin::Virtual(x), Origin::Virtual(y)) => x.cmp(&y),
         (Origin::Virtual(_), _) => std::cmp::Ordering::Less,
         (_, Origin::Virtual(_)) => std::cmp::Ordering::Greater,
-        _ => spec.compare(&a.to_entry(), &b.to_entry()).then_with(|| origin_rank(a.origin).cmp(&origin_rank(b.origin))),
+        _ => spec.compare_desktop(&a.to_entry(), &b.to_entry()).then_with(|| origin_rank(a.origin).cmp(&origin_rank(b.origin))),
     });
 }
 
@@ -606,6 +606,21 @@ mod tests {
         assert_eq!(order(SortKey::Size, SortDir::Asc)[2..], ["Zdir", "c.txt", "a.txt", "b.txt", "a.png"].map(String::from));
         assert_eq!(order(SortKey::Modified, SortDir::Desc)[2..], ["Zdir", "b.txt", "a.txt", "c.txt", "a.png"].map(String::from));
         assert_eq!(order(SortKey::Type, SortDir::Asc)[2..], ["Zdir", "a.png", "a.txt", "b.txt", "c.txt"].map(String::from));
+    }
+
+    #[test]
+    fn desktop_keeps_its_original_copy_suffix_and_date_tie_order() {
+        let mut m = DesktopModel::new(Visibility::default());
+        let tied = |name| DesktopFile { size: 5, modified_ms: 300, ..f(name) };
+        m.set_files(FolderOrigin::User, vec![tied("A (2).zip"), tied("A.zip")]);
+        let order = |key, dir| {
+            let mut it = m.items();
+            sort_items(&mut it, key, dir);
+            it.into_iter().map(|i| i.name).collect::<Vec<_>>()
+        };
+        assert_eq!(order(SortKey::Name, SortDir::Asc), ["A.zip", "A (2).zip"]);
+        assert_eq!(order(SortKey::Modified, SortDir::Desc), ["A (2).zip", "A.zip"]);
+        assert_eq!(order(SortKey::Size, SortDir::Desc), ["A (2).zip", "A.zip"]);
     }
 
     #[test]

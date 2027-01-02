@@ -4076,9 +4076,9 @@ impl Settings {
 
     /// Brings settings written by older versions up to date.
     pub fn migrate(&mut self) {
-        if cfg!(windows) && !self.bd_explorer_folder_order_migrated {
+        if !self.bd_explorer_folder_order_migrated {
             // Keep older explicit files-first/mixed settings. For the old default, use Explorer's direction rule.
-            if self.folders_first && !self.files_first && !self.folders_first_by_name_only {
+            if cfg!(windows) && self.folders_first && !self.files_first && !self.folders_first_by_name_only {
                 self.folders_follow_sort = true;
             }
             self.bd_explorer_folder_order_migrated = true;
@@ -4586,6 +4586,37 @@ mod date_format_tests {
         let reloaded = Settings::parse_migrated(&saved).unwrap();
         assert_eq!(reloaded.date_format, DatePref::Application);
         assert!(reloaded.date_format_default_migrated);
+    }
+}
+
+#[cfg(test)]
+mod explorer_folder_order_tests {
+    use super::Settings;
+
+    #[test]
+    fn explorer_folder_order_migrates_the_windows_default_once_and_preserves_later_choices() {
+        assert_eq!(Settings::default().folders_follow_sort, cfg!(windows));
+        let mut s = Settings::parse_migrated("folders_follow_sort = false\n").unwrap();
+        assert_eq!(s.folders_follow_sort, cfg!(windows));
+        assert!(s.bd_explorer_folder_order_migrated);
+        s.folders_follow_sort = false;
+        let disk = toml::to_string(&s).unwrap();
+        let reopened = Settings::parse_migrated(&disk).unwrap();
+        assert!(!reopened.folders_follow_sort);
+        assert!(reopened.bd_explorer_folder_order_migrated);
+    }
+
+    #[test]
+    fn the_folder_order_migration_does_not_replace_existing_nondefault_folder_preferences() {
+        for old in [
+            "folders_first = false\nfiles_first = true\n",
+            "folders_first = false\nfiles_first = false\n",
+            "folders_first = true\nfolders_first_by_name_only = true\n",
+        ] {
+            let s = Settings::parse_migrated(&format!("{old}folders_follow_sort = false\n")).unwrap();
+            assert!(!s.folders_follow_sort);
+            assert!(s.bd_explorer_folder_order_migrated);
+        }
     }
 }
 

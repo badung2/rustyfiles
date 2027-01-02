@@ -218,6 +218,7 @@ pub fn apply_import(text: String, dialogs: Option<bool>, take_programs: bool, cx
                 s.date_format_default_migrated = true;
                 s.search_as_you_type_offered = true;
                 s.sidebar_tree_offered = true;
+                s.bd_explorer_folder_order_migrated = true;
                 // this machine's window placement, session and private things
                 s.window = old.window;
                 s.session_tabs = old.session_tabs.clone();
