@@ -1,0 +1,598 @@
+name: BD Explorer 1.3.12 final verified candidate
+# Build and verification only. Never publish from this workflow.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - bd-setup-win-x64-20270101
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: bd-rf-1312-candidate
+  cancel-in-progress: false
+env:
+  BD_SOURCE_COMMIT: '8140f8c985ddbc083afeffde228c1df8dfa4fbdc'
+  BD_SOURCE_TREE: '4f76fd47dad2c539c5a4145988daebd102655b0b'
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  BD_VERSION: '1.3.12'
+  BD_EXPLORER_EMBEDDED_ARGUS_SHA256: 'acfcf571e1da961195899e1816795ba0d4982ff597c4c70c19d18fb6de042ad3'
+
+jobs:
+  preflight:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact 1.3.12 product source and CI-only overlay
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $commit=git rev-parse 'HEAD^1'
+          $tree=git rev-parse 'HEAD^1^{tree}'
+          if ($LASTEXITCODE -or $commit -cne $env:BD_SOURCE_COMMIT -or $tree -cne $env:BD_SOURCE_TREE) { throw 'Unexpected integrated product identity' }
+          $changes=@(git diff --name-only 'HEAD^1' HEAD)
+          $allowed=@('.github/workflows/bd-setup-x64.yml','scripts/ci/bd-rf-ui-smoke.ps1','scripts/ci/bd-rf-1311-smoke.ps1','scripts/ci/bd-rf-sort-smoke.ps1','scripts/ci/bd-rf-reopen-smoke.ps1','scripts/ci/bd-rf-properties-smoke.ps1','scripts/ci/bd-rf-overwrite-smoke.ps1','scripts/ci/bd-rf-public-updater-smoke.ps1','scripts/ci/bd-rf-menu-layout-smoke.ps1','scripts/ci/bd-rf-menu-delay-fixture.cpp')
+          if (@($changes|Where-Object {$_ -notin $allowed}).Count) { throw "Unexpected CI overlay: $changes" }
+          if ((Get-FileHash -LiteralPath 'crates/rf-app/assets/rustyfiles.ico' -Algorithm SHA256).Hash.ToLowerInvariant() -cne '06d7263b2d0aba7be40b239e4ffc8c4d2dbf4da54d0052d4bda13b4fd79ce3d3') {throw 'Approved icon changed'}
+          if (![regex]::IsMatch((Get-Content Cargo.toml -Raw),'(?m)^version = "1\.3\.12"$')) {throw 'Version must be 1.3.12'}
+      - name: Parse all Windows verification scripts
+        shell: pwsh
+        run: |
+          foreach ($file in @('scripts/ci/bd-rf-1311-smoke.ps1','scripts/ci/bd-rf-ui-smoke.ps1','scripts/ci/bd-rf-sort-smoke.ps1','scripts/ci/bd-rf-reopen-smoke.ps1','scripts/ci/bd-rf-properties-smoke.ps1','scripts/ci/bd-rf-overwrite-smoke.ps1','scripts/ci/bd-rf-public-updater-smoke.ps1','scripts/ci/bd-rf-menu-layout-smoke.ps1','scripts/verify-argus-staging.ps1')) {
+            $tokens=$null;$errors=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$tokens,[ref]$errors)
+            if($errors.Count){$errors|Format-List|Out-String|Write-Host;throw "Parse failure: $file"}
+          }
+      - name: Validate pinned Velopack flags before any Cargo work
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --tool-path "$env:RUNNER_TEMP/vpk" vpk --version 1.2.161
+          if ($LASTEXITCODE) { throw "vpk installation failed ($LASTEXITCODE)" }
+          $vpk = "$env:RUNNER_TEMP/vpk/vpk.exe"
+          $stdout = Join-Path $env:RUNNER_TEMP 'vpk-help-stdout.txt'
+          $stderr = Join-Path $env:RUNNER_TEMP 'vpk-help-stderr.txt'
+          $found=$false
+          foreach ($cli in @(
+            @('--legacyConsole','--skip-updates','pack','-H'),
+            @('--legacyConsole','--skip-updates','pack','--help'),
+            @('--legacyConsole','--skip-updates','-H')
+          )) {
+            $p=Start-Process -FilePath $vpk -ArgumentList $cli -NoNewWindow -PassThru -Wait -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $help=((Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue))
+            Write-Host "vpk help process exit=$($p.ExitCode), captured chars=$($help.Length)"
+            if ($help -match '(?i)--noPortable\b' -and $help -match '(?i)--runtime\b' -and $help -match '(?i)--outputDir\b') {
+              $found=$true
+              $help -split "\r?\n" | Where-Object {$_ -match '(?i)--noInst|--noPortable'}
+              break
+            }
+          }
+          if (!$found) { throw 'Cannot verify pinned vpk Setup flags; no Cargo or pack attempted.' }
+          Add-Content $env:GITHUB_ENV "BD_VPK_EXE=$vpk"
+  tests:
+    needs: preflight
+    runs-on: windows-2025
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact 1.3.12 product source and CI-only overlay
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $commit=git rev-parse 'HEAD^1'
+          $tree=git rev-parse 'HEAD^1^{tree}'
+          if ($LASTEXITCODE -or $commit -cne $env:BD_SOURCE_COMMIT -or $tree -cne $env:BD_SOURCE_TREE) { throw 'Unexpected integrated product identity' }
+          $changes=@(git diff --name-only 'HEAD^1' HEAD)
+          $allowed=@('.github/workflows/bd-setup-x64.yml','scripts/ci/bd-rf-ui-smoke.ps1','scripts/ci/bd-rf-1311-smoke.ps1','scripts/ci/bd-rf-sort-smoke.ps1','scripts/ci/bd-rf-reopen-smoke.ps1','scripts/ci/bd-rf-properties-smoke.ps1','scripts/ci/bd-rf-overwrite-smoke.ps1','scripts/ci/bd-rf-public-updater-smoke.ps1','scripts/ci/bd-rf-menu-layout-smoke.ps1','scripts/ci/bd-rf-menu-delay-fixture.cpp')
+          if (@($changes|Where-Object {$_ -notin $allowed}).Count) { throw "Unexpected CI overlay: $changes" }
+          if ((Get-FileHash -LiteralPath 'crates/rf-app/assets/rustyfiles.ico' -Algorithm SHA256).Hash.ToLowerInvariant() -cne '06d7263b2d0aba7be40b239e4ffc8c4d2dbf4da54d0052d4bda13b4fd79ce3d3') {throw 'Approved icon changed'}
+          if (![regex]::IsMatch((Get-Content Cargo.toml -Raw),'(?m)^version = "1\.3\.12"$')) {throw 'Version must be 1.3.12'}
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --no-self-update
+          rustup default 1.101.0
+          rustc -Vv
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: bd-setup-test-x64
+          cache-on-failure: true
+          cache-bin: false
+      - name: Workspace tests (4 jobs)
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $oom = '(?i)rustc-LLVM ERROR: out of memory|LLVM ERROR: out of memory|memory allocation of \d+ bytes failed|fatal error LNK1102|fatal error C1060|os error 1455|ERROR_COMMITMENT_LIMIT|STATUS_COMMITMENT_LIMIT|STATUS_NO_MEMORY|the paging file is too small|not enough memory resources|not enough memory to complete this operation|0xc0000017|0xc000012d'
+          foreach ($jobs in @(4, 3, 2)) {
+            $env:CARGO_BUILD_JOBS = "$jobs"
+            $log = Join-Path $env:RUNNER_TEMP "bd-test-$jobs.log"
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            cargo test --workspace --locked --no-fail-fast 2>&1 | Tee-Object -FilePath $log | ForEach-Object { Write-Host $_ }
+            $code = $LASTEXITCODE
+            $timer.Stop()
+            $rows = @(Select-String -Path $log -Pattern '^test result: .*?(\d+) passed; (\d+) failed; (\d+) ignored;' | ForEach-Object { $_.Matches[0] })
+            $passed, $failed, $ignored = 0, 0, 0
+            foreach ($row in $rows) { $passed += [int]$row.Groups[1].Value; $failed += [int]$row.Groups[2].Value; $ignored += [int]$row.Groups[3].Value }
+            $summary = "Cargo workspace: jobs=$jobs exit=$code elapsed=$([math]::Round($timer.Elapsed.TotalSeconds,3))s passed=$passed failed=$failed ignored=$ignored"
+            Write-Host $summary
+            Add-Content $env:GITHUB_STEP_SUMMARY $summary
+            if ($code -eq 0) { break }
+            if (!(Select-String -Path $log -Pattern $oom -Quiet) -or (Select-String -Path $log -Pattern '^\s*error\[E\d{4}\]' -Quiet)) { break }
+          }
+          exit $code
+      - name: Actual hidden tray lifecycle using the existing test executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $log=@(Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Filter 'bd-test-*.log' -File|Sort-Object LastWriteTime -Descending|Select-Object -First 1)
+          if($log.Count-ne1){throw 'Missing completed workspace test log'}
+          $row=Select-String -LiteralPath $log[0].FullName -Pattern 'Running unittests src[\\/]+lib\.rs \((?<harness>[^)]*rf_win-[0-9a-f]+\.exe)\)'|Select-Object -Last 1
+          if(!$row){throw 'Cannot identify rf-win test harness'}
+          $harness=$row.Matches[0].Groups['harness'].Value
+          if(!(Test-Path -LiteralPath $harness -PathType Leaf)){throw 'Missing actual compiled rf-win test harness'}
+          & $harness --ignored --exact 'tray::tests::live_leaving_takes_the_icon_away' --nocapture
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Retain test logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-cargo-test-logs
+          path: ${{ runner.temp }}/bd-test-*.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+  compile:
+    needs: preflight
+    runs-on: windows-2025
+    timeout-minutes: 85
+    outputs:
+      manifest_sha: ${{ steps.payload.outputs.manifest_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact 1.3.12 product source and CI-only overlay
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $commit=git rev-parse 'HEAD^1'
+          $tree=git rev-parse 'HEAD^1^{tree}'
+          if ($LASTEXITCODE -or $commit -cne $env:BD_SOURCE_COMMIT -or $tree -cne $env:BD_SOURCE_TREE) { throw 'Unexpected integrated product identity' }
+          $changes=@(git diff --name-only 'HEAD^1' HEAD)
+          $allowed=@('.github/workflows/bd-setup-x64.yml','scripts/ci/bd-rf-ui-smoke.ps1','scripts/ci/bd-rf-1311-smoke.ps1','scripts/ci/bd-rf-sort-smoke.ps1','scripts/ci/bd-rf-reopen-smoke.ps1','scripts/ci/bd-rf-properties-smoke.ps1','scripts/ci/bd-rf-overwrite-smoke.ps1','scripts/ci/bd-rf-public-updater-smoke.ps1','scripts/ci/bd-rf-menu-layout-smoke.ps1','scripts/ci/bd-rf-menu-delay-fixture.cpp')
+          if (@($changes|Where-Object {$_ -notin $allowed}).Count) { throw "Unexpected CI overlay: $changes" }
+          if ((Get-FileHash -LiteralPath 'crates/rf-app/assets/rustyfiles.ico' -Algorithm SHA256).Hash.ToLowerInvariant() -cne '06d7263b2d0aba7be40b239e4ffc8c4d2dbf4da54d0052d4bda13b4fd79ce3d3') {throw 'Approved icon changed'}
+          if (![regex]::IsMatch((Get-Content Cargo.toml -Raw),'(?m)^version = "1\.3\.12"$')) {throw 'Version must be 1.3.12'}
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --no-self-update
+          rustup default 1.101.0
+          rustc -Vv
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: bd-setup-release-x64
+          cache-on-failure: true
+          cache-bin: false
+      - name: Reuse exact verified Argus bundle from immutable 1.3.9 update
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $prior=Join-Path $env:RUNNER_TEMP 'bd-139-full.nupkg'
+          Invoke-WebRequest 'https://github.com/badung2/rustyfiles/releases/download/bd-explorer-1.3.9/bd-explorer-rf-1.3.9-full.nupkg' -OutFile $prior
+          if((Get-Item -LiteralPath $prior).Length-ne89887942 -or (Get-FileHash -LiteralPath $prior -Algorithm SHA256).Hash.ToLowerInvariant()-cne'3fc797be4c548332bc50b04c859a698dc2da93250f280a15895d861a38322906'){throw 'Immutable 1.3.9 Argus source package differs'}
+          $null=New-Item -ItemType Directory -Path argus-staging
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip=[IO.Compression.ZipFile]::OpenRead($prior)
+          try {
+            foreach($name in @('Argus.exe','Argus-0.10.1-source.zip','Argus-bundle.json','LICENSE.txt','THIRD-PARTY-NOTICES.txt')){
+              $entry=$zip.GetEntry("lib/app/argus/$name")
+              if(!$entry){throw "Previously released Argus member missing: $name"}
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,(Join-Path (Resolve-Path argus-staging).Path $name),$false)
+            }
+          } finally {$zip.Dispose()}
+          . ./scripts/verify-argus-staging.ps1
+          $null=Get-VerifiedArgusBundle 'argus-staging'
+          Write-Host 'Exact released Argus binary + license + modified source verified; no Argus rebuild.'
+      - name: Windows x64 release build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $srcTree = (git rev-parse 'HEAD^1^{tree}')
+          if ($LASTEXITCODE -or $srcTree -cne $env:BD_SOURCE_TREE) { throw 'Unexpected verified product source tree.' }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:BD_EXPLORER_EMBEDDED_ARGUS_SHA256 = (Get-FileHash argus-staging/Argus.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $argusManifest = Get-Content -LiteralPath argus-staging/Argus-bundle.json -Raw | ConvertFrom-Json
+          if ($argusManifest.build_metadata -cne 'bd-explorer.embedded.5' -or $argusManifest.modified_tree -cne 'b66f95f36f02772af2bddcb0c9ee714aea2c6473' -or $argusManifest.patch_sha256 -cne '7c573a2c18036abbab2a24797b2c9815b67aeb0300fc3b58f08d5a3e84fd28cc' -or $env:BD_EXPLORER_EMBEDDED_ARGUS_SHA256 -cne $argusManifest.binary_sha256) { throw 'Exact same-run patched Argus identity mismatch.' }
+          . ./scripts/verify-argus-staging.ps1
+          $null = Get-VerifiedArgusBundle 'argus-staging'
+          Add-Content $env:GITHUB_ENV "BD_EXPLORER_EMBEDDED_ARGUS_SHA256=$env:BD_EXPLORER_EMBEDDED_ARGUS_SHA256"
+          $oom = '(?i)rustc-LLVM ERROR: out of memory|LLVM ERROR: out of memory|memory allocation of \d+ bytes failed|fatal error LNK1102|fatal error C1060|os error 1455|ERROR_COMMITMENT_LIMIT|STATUS_COMMITMENT_LIMIT|STATUS_NO_MEMORY|the paging file is too small|not enough memory resources|not enough memory to complete this operation|0xc0000017|0xc000012d'
+          foreach ($jobs in @(4, 3, 2)) {
+            $env:CARGO_BUILD_JOBS = "$jobs"
+            $log = Join-Path $env:RUNNER_TEMP "bd-build-$jobs.log"
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            cargo build --release --locked --timings -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate -p rf-launcher 2>&1 | Tee-Object -FilePath $log | ForEach-Object { Write-Host $_ }
+            $code = $LASTEXITCODE
+            $timer.Stop()
+            $summary = "Cargo release: jobs=$jobs exit=$code elapsed=$([math]::Round($timer.Elapsed.TotalSeconds,3))s"
+            Write-Host $summary
+            Add-Content $env:GITHUB_STEP_SUMMARY $summary
+            if ($code -eq 0) { break }
+            if (!(Select-String -Path $log -Pattern $oom -Quiet) -or (Select-String -Path $log -Pattern '^\s*error\[E\d{4}\]' -Quiet)) { break }
+          }
+          exit $code
+      - name: Stage exact compiled host and Argus payload for safe retry
+        id: payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $null = New-Item -ItemType Directory -Path publish
+          $out = 'target/release'
+          $expectedFiles = @(
+            "$out/bd-explorer-rf.exe", "$out/bd-explorer-rf-directlook.exe",
+            "$out/bd-explorer-rf-shellguard.exe", "$out/bd-explorer-rf-elevated.exe",
+            "$out/bd-explorer-rf-open.exe", "$out/rustyfiles_dialog.dll",
+            'LICENSE', 'THIRD-PARTY-NOTICES.md'
+          )
+          Copy-Item -LiteralPath $expectedFiles -Destination publish
+          ./scripts/add-argus-to-package.ps1 -BundleDirectory argus-staging -PackageDirectory publish
+          Copy-Item third_party_patches/argus/APACHE-2.0.txt publish/BD-Argus-integration-APACHE-2.0.txt
+          Copy-Item third_party_patches/argus/MTT-NOTICE.txt publish/BD-Argus-integration-NOTICE.txt
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+          $gpui = @(Get-ChildItem "$cargoHome/git/checkouts/rf-gpui-*/99997d0/LICENSE-APACHE" -File)
+          if ($gpui.Count -ne 1) { throw 'Pinned GPUI license not found in Cargo checkout.' }
+          Copy-Item -LiteralPath $gpui[0].FullName publish/GPUI-LICENSE-APACHE.txt
+          $gpuiNotice = Join-Path $gpui[0].DirectoryName 'NOTICE'
+          if (Test-Path -LiteralPath $gpuiNotice) { Copy-Item -LiteralPath $gpuiNotice publish/GPUI-NOTICE.txt }
+          $payloadProof=[ordered]@{source_commit=(git rev-parse 'HEAD^1');source_tree=(git rev-parse 'HEAD^1^{tree}');ci_commit=$env:GITHUB_SHA;launcher_sha256=(Get-FileHash 'target/release/bd-explorer-rf-launcher.exe' -Algorithm SHA256).Hash.ToLowerInvariant();argus_manifest=Get-Content argus-staging/Argus-bundle.json -Raw | ConvertFrom-Json -AsHashtable;files=@()}
+          foreach($item in @(Get-ChildItem -LiteralPath publish -Recurse -File)){$payloadProof.files += [ordered]@{name=[IO.Path]::GetRelativePath((Resolve-Path publish).Path,$item.FullName).Replace('\','/');bytes=$item.Length;sha256=(Get-FileHash $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}}
+          $payloadProof | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath publish-payload-proof.json -Encoding utf8NoBOM
+          $hash=(Get-FileHash -LiteralPath 'publish-payload-proof.json' -Algorithm SHA256).Hash.ToLowerInvariant()
+          Add-Content $env:GITHUB_OUTPUT "manifest_sha=$hash"
+          $null=New-Item -ItemType Directory -Path payload-internal
+          Copy-Item publish -Destination payload-internal/publish -Recurse
+          Copy-Item -LiteralPath publish-payload-proof.json -Destination payload-internal
+          Copy-Item -LiteralPath target/release/bd-explorer-rf-launcher.exe -Destination payload-internal
+      - name: Retain exact compiled payload internally for any packaging-only retry
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-1312-compiled-payload-internal
+          path: payload-internal/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain compile logs and timings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-1312-build-logs
+          path: |
+            ${{ runner.temp }}/bd-build-*.log
+            target/cargo-timings/
+          if-no-files-found: ignore
+          retention-days: 7
+  package:
+    needs: compile
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact 1.3.12 product source and CI-only overlay
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $commit=git rev-parse 'HEAD^1'
+          $tree=git rev-parse 'HEAD^1^{tree}'
+          if ($LASTEXITCODE -or $commit -cne $env:BD_SOURCE_COMMIT -or $tree -cne $env:BD_SOURCE_TREE) { throw 'Unexpected integrated product identity' }
+          $changes=@(git diff --name-only 'HEAD^1' HEAD)
+          $allowed=@('.github/workflows/bd-setup-x64.yml','scripts/ci/bd-rf-ui-smoke.ps1','scripts/ci/bd-rf-1311-smoke.ps1','scripts/ci/bd-rf-sort-smoke.ps1','scripts/ci/bd-rf-reopen-smoke.ps1','scripts/ci/bd-rf-properties-smoke.ps1','scripts/ci/bd-rf-overwrite-smoke.ps1','scripts/ci/bd-rf-public-updater-smoke.ps1','scripts/ci/bd-rf-menu-layout-smoke.ps1','scripts/ci/bd-rf-menu-delay-fixture.cpp')
+          if (@($changes|Where-Object {$_ -notin $allowed}).Count) { throw "Unexpected CI overlay: $changes" }
+          if ((Get-FileHash -LiteralPath 'crates/rf-app/assets/rustyfiles.ico' -Algorithm SHA256).Hash.ToLowerInvariant() -cne '06d7263b2d0aba7be40b239e4ffc8c4d2dbf4da54d0052d4bda13b4fd79ce3d3') {throw 'Approved icon changed'}
+          if (![regex]::IsMatch((Get-Content Cargo.toml -Raw),'(?m)^version = "1\.3\.12"$')) {throw 'Version must be 1.3.12'}
+      - name: Validate pinned Velopack flags before any Cargo work
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --tool-path "$env:RUNNER_TEMP/vpk" vpk --version 1.2.161
+          if ($LASTEXITCODE) { throw "vpk installation failed ($LASTEXITCODE)" }
+          $vpk = "$env:RUNNER_TEMP/vpk/vpk.exe"
+          $stdout = Join-Path $env:RUNNER_TEMP 'vpk-help-stdout.txt'
+          $stderr = Join-Path $env:RUNNER_TEMP 'vpk-help-stderr.txt'
+          $found=$false
+          foreach ($cli in @(
+            @('--legacyConsole','--skip-updates','pack','-H'),
+            @('--legacyConsole','--skip-updates','pack','--help'),
+            @('--legacyConsole','--skip-updates','-H')
+          )) {
+            $p=Start-Process -FilePath $vpk -ArgumentList $cli -NoNewWindow -PassThru -Wait -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $help=((Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue) + (Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue))
+            Write-Host "vpk help process exit=$($p.ExitCode), captured chars=$($help.Length)"
+            if ($help -match '(?i)--noPortable\b' -and $help -match '(?i)--runtime\b' -and $help -match '(?i)--outputDir\b') {
+              $found=$true
+              $help -split "\r?\n" | Where-Object {$_ -match '(?i)--noInst|--noPortable'}
+              break
+            }
+          }
+          if (!$found) { throw 'Cannot verify pinned vpk Setup flags; no Cargo or pack attempted.' }
+          Add-Content $env:GITHUB_ENV "BD_VPK_EXE=$vpk"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bd-1312-compiled-payload-internal
+          path: payload-internal
+      - name: Verify retained compile and package Setup and stable update feed
+        shell: pwsh
+        env:
+          BD_MANIFEST_SHA: '${{ needs.compile.outputs.manifest_sha }}'
+        run: |
+          $ErrorActionPreference='Stop'
+          $proofPath='payload-internal/publish-payload-proof.json'
+          if((Get-FileHash -LiteralPath $proofPath -Algorithm SHA256).Hash.ToLowerInvariant()-cne$env:BD_MANIFEST_SHA){throw 'Retained compiled manifest differs'}
+          $proof=Get-Content -LiteralPath $proofPath -Raw|ConvertFrom-Json -AsHashtable
+          if($proof.source_commit-cne$env:BD_SOURCE_COMMIT -or $proof.source_tree-cne$env:BD_SOURCE_TREE -or $proof.ci_commit-cne$env:GITHUB_SHA){throw 'Compile source identity differs'}
+          $publish=(Resolve-Path 'payload-internal/publish').Path
+          $names=@(Get-ChildItem -LiteralPath $publish -File -Recurse|ForEach-Object{[IO.Path]::GetRelativePath($publish,$_.FullName).Replace('\','/')})
+          if($names.Count-ne$proof.files.Count -or (Compare-Object $names $proof.files.name -CaseSensitive)){throw 'Compiled payload members differ'}
+          foreach($file in $proof.files){
+            if($file.name-match'(?:^|/)\.\.(?:/|$)' -or [IO.Path]::IsPathRooted($file.name)){throw 'Unsafe payload member'}
+            $item=Get-Item -LiteralPath (Join-Path $publish $file.name)
+            if($item.Length-ne$file.bytes -or (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()-cne$file.sha256){throw "Payload differs: $($file.name)"}
+          }
+          $launch=(Resolve-Path 'payload-internal/bd-explorer-rf-launcher.exe').Path
+          if((Get-FileHash $launch -Algorithm SHA256).Hash.ToLowerInvariant()-cne$proof.launcher_sha256){throw 'Launcher bytes differ'}
+          . ./scripts/verify-argus-staging.ps1
+          $null=Get-VerifiedArgusBundle (Join-Path $publish 'argus')
+          $vpk=$env:BD_VPK_EXE
+          $version=$env:BD_VERSION
+          $ico=(Resolve-Path 'crates/rf-app/assets/rustyfiles.ico').Path
+          $hook=(Resolve-Path 'scripts/vpk-sign.ps1').Path
+          $releaseDir=Join-Path $env:RUNNER_TEMP 'bd-1312-final-vpk'
+          if(Test-Path -LiteralPath $releaseDir){throw 'Expected clean package output'}
+          $quote=[char]34
+          $template="powershell -NoProfile -ExecutionPolicy Bypass -File $quote$hook$quote $quote$launch$quote {{file}}"
+          & $vpk --skip-updates --legacyConsole --yes pack --packId bd-explorer-rf --packVersion $version --runtime win-x64 --packDir $publish --mainExe bd-explorer-rf.exe --packTitle 'BD Explorer' --packAuthors 'BD Explorer' --icon $ico --outputDir "$releaseDir" --noPortable --signParallel 1 --signTemplate $template
+          if($LASTEXITCODE){throw "Packaging failed ($LASTEXITCODE); retain compiled-payload artifact and rerun packaging only."}
+          $setup=@(Get-ChildItem -LiteralPath $releaseDir -Filter '*-Setup.exe' -File)
+          if($setup.Count-ne1 -or @(Get-ChildItem -LiteralPath $releaseDir -File|Where-Object{$_.Name-match'(?i)(?:-Portable\.zip|\.msi|\.xz)$'}).Count){throw 'Unexpected Setup count/portable/MSI output'}
+          $full=@(Get-ChildItem -LiteralPath $releaseDir -Filter '*-full.nupkg' -File)
+          if($full.Count-ne1 -or $full[0].Name-cne"bd-explorer-rf-$version-full.nupkg"){throw 'Expected one exact stable full package'}
+          $feed=Get-Item -LiteralPath (Join-Path $releaseDir 'releases.win.json')
+          $assets=@((Get-Content $feed.FullName -Raw|ConvertFrom-Json).Assets)
+          $matches=@($assets|Where-Object{$_.PackageId-ceq'bd-explorer-rf' -and $_.Version-ceq$version -and $_.FileName-ceq$full[0].Name -and $_.Type-in@('Full',1)})
+          $fullSha=(Get-FileHash -LiteralPath $full[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($assets.Count-ne1 -or $matches.Count-ne1 -or $matches[0].SHA256-ne$fullSha -or $matches[0].Size-ne$full[0].Length){throw 'Release feed hash or identity mismatch'}
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip=[IO.Compression.ZipFile]::OpenRead($full[0].FullName)
+          try{
+            if(@($zip.Entries|Where-Object{$_.FullName-match'(?i)splashimage|splash\.(webp|gif)$'}).Count){throw 'Original upstream splash is present'}
+            $h=[Security.Cryptography.SHA256]::Create()
+            try{
+              $required=@($proof.files)+@(@{name='BD Explorer_ExecutionStub.exe';sha256=$proof.launcher_sha256})
+              foreach($file in $required){
+                $entry=$zip.GetEntry("lib/app/$($file.name)")
+                if(!$entry){throw "Package file missing: $($file.name)"}
+                $stream=$entry.Open()
+                try{$actual=[Convert]::ToHexString($h.ComputeHash($stream)).ToLowerInvariant()}finally{$stream.Dispose()}
+                if($actual-cne$file.sha256){throw "Packaged file differs: $($file.name)"}
+              }
+            }finally{$h.Dispose()}
+          }finally{$zip.Dispose()}
+          $null=New-Item -ItemType Directory -Path deliverable
+          $name="BD-Explorer-$version-x64-Setup.exe"
+          Copy-Item $setup[0].FullName (Join-Path deliverable $name)
+          Copy-Item $full[0].FullName,$feed.FullName -Destination deliverable
+          foreach($pair in @(@('LICENSE','BD-Explorer-LICENSE.txt'),@('THIRD-PARTY-NOTICES.md','BD-Explorer-THIRD-PARTY-NOTICES.md'),@('GPUI-LICENSE-APACHE.txt','GPUI-LICENSE-APACHE.txt'),@('BD-Argus-integration-APACHE-2.0.txt','BD-Argus-integration-APACHE-2.0.txt'),@('BD-Argus-integration-NOTICE.txt','BD-Argus-integration-NOTICE.txt'),@('argus/Argus-0.10.1-source.zip','Argus-0.10.1-source.zip'),@('argus/LICENSE.txt','Argus-LICENSE.txt'),@('argus/THIRD-PARTY-NOTICES.txt','Argus-THIRD-PARTY-NOTICES.txt'))){
+            Copy-Item -LiteralPath (Join-Path $publish $pair[0]) -Destination (Join-Path deliverable $pair[1])
+          }
+          $finalSetup=Get-Item -LiteralPath (Join-Path deliverable $name)
+          $proof['version']=$version
+          $proof['setup']=$name
+          $proof['setup_bytes']=$finalSetup.Length
+          $proof['setup_sha256']=(Get-FileHash -LiteralPath $finalSetup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $proof['authenticode']=(Get-AuthenticodeSignature -LiteralPath $finalSetup.FullName).Status.ToString()
+          $proof['full_package']=$full[0].Name
+          $proof['full_package_bytes']=$full[0].Length
+          $proof['full_package_sha256']=$fullSha
+          $proof['release_feed']=$feed.Name
+          $proof['release_feed_sha256']=(Get-FileHash -LiteralPath $feed.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $proof|ConvertTo-Json -Depth 12|Set-Content -LiteralPath deliverable/build-proof.json -Encoding utf8NoBOM
+      - name: Verify approved folder icon in actual final Setup PE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.IO;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          public static class BdSetupIconProbe {
+            [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+            [DllImport("kernel32.dll",SetLastError=true)] static extern bool FreeLibrary(IntPtr module);
+            [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr FindResource(IntPtr module,IntPtr name,IntPtr type);
+            [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr LoadResource(IntPtr module,IntPtr resource);
+            [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr LockResource(IntPtr resource);
+            [DllImport("kernel32.dll",SetLastError=true)] static extern uint SizeofResource(IntPtr module,IntPtr resource);
+            static byte[] Read(IntPtr module,int id,int kind){
+              var resource=FindResource(module,new IntPtr(id),new IntPtr(kind)); if(resource==IntPtr.Zero)throw new Exception("Resource missing: "+kind+"/"+id);
+              var len=SizeofResource(module,resource);var ptr=LockResource(LoadResource(module,resource));if(len==0||ptr==IntPtr.Zero)throw new Exception("Resource unreadable");
+              var bytes=new byte[checked((int)len)];Marshal.Copy(ptr,bytes,0,bytes.Length);return bytes;
+            }
+            public static byte[] Extract(string path) {
+              var module=LoadLibraryEx(path,IntPtr.Zero,0x22);if(module==IntPtr.Zero)throw new Exception("Cannot map PE resources");
+              try{
+                var group=Read(module,1,14);var n=BitConverter.ToUInt16(group,4);
+                if(n==0||group.Length<6+14*n)throw new Exception("Invalid icon group");
+                using(var output=new MemoryStream())using(var w=new BinaryWriter(output)){
+                  w.Write(group,0,6);int offset=6+16*n;var images=new List<byte[]>();
+                  for(int i=0;i<n;i++){
+                    int index=6+14*i;var id=BitConverter.ToUInt16(group,index+12);var frame=Read(module,id,3);
+                    if(frame.Length!=BitConverter.ToInt32(group,index+8))throw new Exception("Icon size differs");
+                    w.Write(group,index,12);w.Write(offset);offset+=frame.Length;images.Add(frame);
+                  }
+                  foreach(var frame in images)w.Write(frame);return output.ToArray();
+                }
+              }finally{FreeLibrary(module);}
+            }
+          }
+          '@
+          $data=[IO.File]::ReadAllBytes((Resolve-Path 'crates/rf-app/assets/rustyfiles.ico').Path)
+          $setupIcon=[BdSetupIconProbe]::Extract((Resolve-Path 'deliverable/BD-Explorer-1.3.12-x64-Setup.exe').Path)
+          function Get-Frames([byte[]]$Data){
+            $n=[BitConverter]::ToUInt16($Data,4)
+            $h=[Security.Cryptography.SHA256]::Create()
+            try{
+              for($i=0;$i-lt$n;$i++){
+                $at=6+16*$i
+                $size=if($Data[$at]-eq0){256}else{[int]$Data[$at]}
+                $height=if($Data[$at+1]-eq0){256}else{[int]$Data[$at+1]}
+                $len=[BitConverter]::ToInt32($Data,$at+8)
+                $off=[BitConverter]::ToInt32($Data,$at+12)
+                "${size}x$height/$([BitConverter]::ToUInt16($Data,$at+6))/$([Convert]::ToHexString($h.ComputeHash($Data,$off,$len)))"
+              }
+            }finally{$h.Dispose()}
+          }
+          $expected=@(Get-Frames $data|Sort-Object)
+          $actual=@(Get-Frames $setupIcon|Sort-Object)
+          if($expected.Count-ne9 -or $actual.Count-ne9 -or (Compare-Object $expected $actual -CaseSensitive)){throw 'Final Setup icon frame bytes differ from approved folder artwork'}
+          $proof=Get-Content deliverable/build-proof.json -Raw|ConvertFrom-Json -AsHashtable
+          $proof['setup_icon_exact_frames']=9
+          $proof['setup_icon_sha256']='06d7263b2d0aba7be40b239e4ffc8c4d2dbf4da54d0052d4bda13b4fd79ce3d3'
+          $proof|ConvertTo-Json -Depth 12|Set-Content -LiteralPath deliverable/build-proof.json -Encoding utf8NoBOM
+      - name: Upload candidate installer, full package, feed and licensing files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-1312-unpublished-candidate
+          path: deliverable/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  verify:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [fresh, native_update, setup_upgrade, overwrite, context_menu, public_update]
+    name: Verify ${{ matrix.scenario }}
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bd-1312-unpublished-candidate
+          path: deliverable
+      - name: Fetch immutable released 1.3.11 Setup
+        if: matrix.scenario == 'native_update' || matrix.scenario == 'setup_upgrade'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $null=New-Item -ItemType Directory -Path prior-setup
+          $path='prior-setup/BD-Explorer-1.3.11-x64-Setup.exe'
+          Invoke-WebRequest 'https://github.com/badung2/rustyfiles/releases/download/bd-explorer-1.3.11/BD-Explorer-1.3.11-x64-Setup.exe' -OutFile $path
+          if((Get-Item -LiteralPath $path).Length-ne97467378 -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()-cne'122da9d7ffc14388236ebbb2d5c989ea83537a0e8a3ca2a0ef970bac15ce4441'){throw 'Immutable prior Setup hash differs'}
+      - name: Verify actual Setup and update, settings, files and app
+        if: matrix.scenario != 'public_update'
+        shell: pwsh
+        run: |
+          $scenario='${{ matrix.scenario }}'
+          if ($scenario -in @('overwrite','context_menu')) {$scenario='fresh'}
+          ./scripts/ci/bd-rf-1311-smoke.ps1 -Scenario $scenario
+      - name: Real BD Explorer and native Windows Explorer sort and folder layouts
+        if: matrix.scenario == 'fresh'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $target=Join-Path $env:LOCALAPPDATA 'bd-explorer-rf'
+          $out=(New-Item -ItemType Directory -Path sort-proof -Force).FullName
+          & pwsh -NoProfile -File scripts/ci/bd-rf-sort-smoke.ps1 -Target $target -OutputDirectory $out
+          if($LASTEXITCODE -or !(Test-Path -LiteralPath (Join-Path $out 'sort-proof.json'))){throw 'Native sort/folder restoration GUI proof failed'}
+      - name: Real launch, resident reopen and visible preference switch
+        if: matrix.scenario == 'fresh'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $target=Join-Path $env:LOCALAPPDATA 'bd-explorer-rf'
+          $out=(New-Item -ItemType Directory -Path reopen-proof -Force).FullName
+          & pwsh -NoProfile -File scripts/ci/bd-rf-reopen-smoke.ps1 -Target $target -Fixture $env:RUNNER_TEMP -OutputDirectory $out
+          if($LASTEXITCODE -or !(Test-Path -LiteralPath (Join-Path $out 'reopen-proof.json'))){throw 'Reopen and prewarm GUI proof failed'}
+      - name: Real selected-file, folder and multiselection Properties last row
+        if: matrix.scenario == 'fresh'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $target=Join-Path $env:LOCALAPPDATA 'bd-explorer-rf'
+          $out=(New-Item -ItemType Directory -Path properties-proof -Force).FullName
+          & pwsh -NoProfile -File scripts/ci/bd-rf-properties-smoke.ps1 -Target $target -Fixture $env:RUNNER_TEMP -OutputDirectory $out
+          if($LASTEXITCODE -or !(Test-Path -LiteralPath (Join-Path $out 'properties-menu-proof.json'))){throw 'Properties menu GUI proof failed'}
+      - name: Real copy confirmation and canceled overwrite on disposable ACL fixture
+        if: matrix.scenario == 'overwrite'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $target=Join-Path $env:LOCALAPPDATA 'bd-explorer-rf'
+          $out=(New-Item -ItemType Directory -Path overwrite-proof -Force).FullName
+          & pwsh -STA -NoProfile -File scripts/ci/bd-rf-overwrite-smoke.ps1 -Target $target -Fixture $env:RUNNER_TEMP -OutputDirectory $out
+          $json=Join-Path $out 'overwrite-proof.json'
+          if($LASTEXITCODE -or !(Test-Path -LiteralPath $json) -or !(Get-Content -LiteralPath $json -Raw|ConvertFrom-Json).pass){throw 'Overwrite GUI proof failed'}
+      - name: Public updater check and download while GitHub REST is blocked
+        if: matrix.scenario == 'public_update'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $pkg=@(Get-ChildItem -LiteralPath deliverable -Filter '*-full.nupkg' -File)
+          if($pkg.Count-ne1){throw 'Missing exact candidate package'}
+          $out=(New-Item -ItemType Directory -Path public-updater-proof -Force).FullName
+          & pwsh -STA -NoProfile -File scripts/ci/bd-rf-public-updater-smoke.ps1 -PackagePath $pkg[0].FullName -OutputDirectory $out
+          $json=Join-Path $out 'public-updater-proof.json'
+          if($LASTEXITCODE -or !(Test-Path -LiteralPath $json) -or !(Get-Content -LiteralPath $json -Raw|ConvertFrom-Json).pass){throw 'Public updater GUI proof failed'}
+      - name: Context menu cold and warm viewport stability
+        if: matrix.scenario == 'context_menu'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $target=Join-Path $env:LOCALAPPDATA 'bd-explorer-rf'
+          $out=(New-Item -ItemType Directory -Path context-menu-proof -Force).FullName
+          & pwsh -STA -NoProfile -File scripts/ci/bd-rf-menu-layout-smoke.ps1 -Target $target -Fixture $env:RUNNER_TEMP -OutputDirectory $out
+          $json=Join-Path $out 'menu-layout-proof.json'
+          if($LASTEXITCODE -or !(Test-Path -LiteralPath $json) -or !(Get-Content -LiteralPath $json -Raw|ConvertFrom-Json).pass){throw 'Context menu GUI proof failed'}
+      - name: Keep disposable Windows verification results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-1312-${{ matrix.scenario }}-proof
+          path: |
+            deliverable/build-proof.json
+            sort-proof/
+            reopen-proof/
+            properties-proof/
+            overwrite-proof/
+            public-updater-proof/
+            context-menu-proof/
+            ui-proof/
+            ${{ runner.temp }}/bd-setup.log
+            ${{ runner.temp }}/bd-prior-setup.log
+            ${{ runner.temp }}/bd-native-apply.log
+            ${{ runner.temp }}/bd-upgrade-app.log
+          if-no-files-found: error
+          retention-days: 7
+  verified:
+    needs: [tests, verify]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "All Windows tests and six verification paths passed. Candidate artifact only; release not published."
