@@ -120,7 +120,22 @@ function Find-El([IntPtr]$Owner,[string]$Name,[string]$Type='') {
     return $null
 }
 function Tab-Rows([IntPtr]$Owner) {
-    @(Elements $Owner | Where-Object {$_.Current.ControlType.ProgrammaticName -eq 'ControlType.TabItem' -and !$_.Current.IsOffscreen} | ForEach-Object {$_.Current.Name})
+    # Only the host strip. UI Automation sometimes walks into Argus and reports
+    # Processes, Performance and display-mode tabs from the embedded guest.
+    $plus=Find-El $Owner '^New tab$' 'ControlType.Button'
+    if(!$plus){return}
+    $b=$plus.Current.BoundingRectangle
+    if($b.IsEmpty -or $b.Height -le 0){return}
+    $top=$b.Top-3
+    $bottom=$b.Bottom+3
+    foreach($e in (Elements $Owner)){
+      try{
+        if($e.Current.ControlType.ProgrammaticName -ne 'ControlType.TabItem' -or $e.Current.IsOffscreen){continue}
+        $r=$e.Current.BoundingRectangle
+        $middle=$r.Top+$r.Height/2
+        if(!$r.IsEmpty -and $r.Height -gt 0 -and $middle -ge $top -and $middle -le $bottom){$e.Current.Name}
+      }catch{}
+    }
 }
 function Capture-Owner([IntPtr]$Owner,[string]$Name) {
     $null=Capture-Pixels $Owner $Name
@@ -330,7 +345,6 @@ try{
   $proof.phases.baseline=State $id $null
   foreach($r in @(Roots $id|Where-Object {$_ -ne $first})){Close-Exact $r}
   if(!(Wait-Condition { @(Roots $id).Count -eq 1 } 20)){throw 'Could not establish one starting real workspace.'}
-  $beforeTabs=@(Tab-Rows $first)
   $task=Find-El $first '^Task Manager$' 'ControlType.ListItem'
   $recycle=Find-El $first '^Recycle Bin$' 'ControlType.ListItem'
   if($task -and $recycle){$proof.sidebar_below_recycle=$task.Current.BoundingRectangle.Y -gt $recycle.Current.BoundingRectangle.Y}
@@ -340,13 +354,28 @@ try{
   $proof.prewarm_hidden=@([NativeProof]::Windows($prewarmed.Id,[IntPtr]::Zero)).Count -eq 0
   $proof.prewarm_pid=$prewarmed.Id
   if(!$proof.prewarm_hidden){throw 'Prewarmed guest exposed a visible top-level window.'}
-  if(!(Click-Element $first $task)){throw 'Could not activate Argus.'}
+  # The updater can finish restoring its first tab after the main window becomes visible.
+  $stable=[ordered]@{last=$null;ties=0;snapshot=@()}
+  if(!(Wait-Condition {
+    $rows=@(Tab-Rows $first)
+    $key=$rows -join [char]31
+    if($rows.Count -gt 0 -and $key -ceq $stable.last){$stable.ties++} else {$stable.ties=0}
+    $stable.last=$key
+    $stable.snapshot=$rows
+    $stable.ties -ge 4
+  } 12)){throw 'Initial workspace tabs did not stabilize after update.'}
+  $beforeTabs=@($stable.snapshot)
+  $proof.tabs_before_argus=@($beforeTabs)
+  Capture-Owner $first 'before-argus-after-update'
+  $task=Find-El $first '^Task Manager$' 'ControlType.ListItem'
+    if(!(Click-Element $first $task)){throw 'Could not activate Argus.'}
   $g=Wait-Guest $first;if(!$g){throw 'Native guest missing.'}
   $proof.prewarm_reused=$g.pid -eq $prewarmed.Id
   if(!$proof.prewarm_reused){throw 'First task-manager click started a different process.'}
   Start-Sleep -Seconds 2
   $proof.one_guest=@(Argus-Guests).Count -eq 1
   $afterTabs=@(Tab-Rows $first)
+  $proof.tabs_after_argus=@($afterTabs)
   $proof.task_sidebar_only=$afterTabs.Count -eq $beforeTabs.Count -and @($afterTabs|Where-Object {$_ -eq 'Task Manager'}).Count -eq 0 -and !(Compare-Object $beforeTabs $afterTabs)
   $ps=[NativeProof]::GetWindowLongPtr($g.panel,-16).ToInt64()
   $px=[NativeProof]::GetWindowLongPtr($g.panel,-20).ToInt64()
