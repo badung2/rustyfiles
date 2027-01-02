@@ -307,7 +307,42 @@ fn compact_text() -> Pixels {
 const EDGE: f32 = 8.;
 /// Bound the entire wait through merging the shell rows, including Send to (issues 1998, 4146, 4058).
 const SHELL_WAIT: Duration = Duration::from_millis(120);
+/// A file-specific inline shell menu needs its actual row count before its first frame.
+/// Warm answers still open immediately. A stuck handler gets a stable submenu fallback
+/// after this deadline, rather than making the visible root grow or jump.
+const INLINE_SHELL_WAIT: Duration = Duration::from_millis(1200);
 const HOVER_DELAY: Duration = Duration::from_millis(220);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InlineRootLayout {
+    Dynamic,
+    Waiting,
+    Frozen,
+}
+
+impl InlineRootLayout {
+    fn new(stable_inline: bool) -> Self {
+        if stable_inline { Self::Waiting } else { Self::Dynamic }
+    }
+
+    fn wait(self) -> Duration {
+        if self == Self::Waiting { INLINE_SHELL_WAIT } else { SHELL_WAIT }
+    }
+
+    fn can_resize(self) -> bool {
+        self != Self::Frozen
+    }
+
+    /// At the first presentation, a completed result has already been inlined (or was empty).
+    /// Only a timed-out request restores the held row as a fallback for that opening.
+    fn present(&mut self, more_resolved: bool) -> bool {
+        if *self != Self::Waiting {
+            return false;
+        }
+        *self = Self::Frozen;
+        !more_resolved
+    }
+}
 
 pub struct MenuView {
     /// HyperSearch opens its result actions with Right, so Left takes the user back to the list.
@@ -322,6 +357,7 @@ pub struct MenuView {
     /// Keyboard highlight: (level, index).
     hl: Option<(usize, usize)>,
     first_shell: Option<futures::channel::oneshot::Sender<()>>,
+    inline_root_layout: InlineRootLayout,
     pending: std::collections::HashMap<&'static str, Pending>,
     /// When each pending submenu was first opened while still loading (for [`PENDING_WAIT`]).
     pending_since: std::collections::HashMap<&'static str, Instant>,
@@ -491,6 +527,10 @@ fn show_ex(
     let main = window.window_handle();
     let menu = quick_with_current_keys(menu, |tip, keys| crate::keymap_editor::current_tip(tip, keys, cx));
     let menu = if cx.global::<crate::settings::Settings>().menu.quick_as_rows { quick_into_rows(menu) } else { menu };
+    // A held "more" row is inlined on the file list, drive cards and folder tree.
+    // Keep the upstream short wait for explicitly requested submenus and other popups.
+    let stable_inline = cfg!(windows) && hold == Some("more") && !cx.global::<crate::settings::Settings>().menu.shell_submenu;
+    let inline_root_layout = InlineRootLayout::new(stable_inline);
     let view = cx.new(|cx| MenuView {
         back_on_left: false,
         quick: menu.quick,
@@ -501,6 +541,7 @@ fn show_ex(
         open: Vec::new(),
         hl: None,
         first_shell: None,
+        inline_root_layout,
         pending: Default::default(),
         pending_since: Default::default(),
         held: Default::default(),
@@ -535,7 +576,11 @@ fn show_ex(
         cx.set_global(Host(Some(state)));
         let pending = view.entity_id();
         let active = window.is_window_active();
-        let timeout = cx.background_executor().timer(SHELL_WAIT);
+        let timeout = cx.background_executor().timer(inline_root_layout.wait());
+        #[cfg(windows)]
+        if stable_inline {
+            watch_waiting_shell_menu(pending, cx);
+        }
         cx.spawn(async move |cx| {
             let _ = futures::future::select(rows, timeout).await;
             cx.update(|cx| {
@@ -560,6 +605,40 @@ fn show_ex(
         present_menu(state, window, cx);
     }
     view
+}
+
+/// While an inline menu is hidden waiting for its first rows, a new click or Escape
+/// dismisses that request. The next right click can prepare another menu normally.
+#[cfg(windows)]
+fn watch_waiting_shell_menu(pending: EntityId, cx: &mut App) {
+    use rf_win::dock::panel as geo;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+    let mut was_down = geo::any_button_down();
+    // SAFETY: read only the Escape key during this bounded menu-open request.
+    let mut escape_was_down = unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 };
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_millis(16)).await;
+            let keep_waiting = cx.update(|cx| {
+                let Some(state) = host(cx).filter(|h| h.waiting && h.view.entity_id() == pending) else { return false };
+                let down = geo::any_button_down();
+                let previous_down = std::mem::replace(&mut was_down, down);
+                let pressed = down && !previous_down;
+                let escape = unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 };
+                let previous_escape = std::mem::replace(&mut escape_was_down, escape);
+                let escaped = escape && !previous_escape;
+                if pressed || escaped {
+                    cx.set_global(Host(None));
+                    tell_dismissed(&state.on_dismiss, cx);
+                    return false;
+                }
+                true
+            });
+            if !keep_waiting {
+                break;
+            }
+        }
+    }).detach();
 }
 
 fn has_shell_row(items: &[Item]) -> bool {
@@ -597,6 +676,7 @@ fn popup_target(window: &Window, pos: Point<Pixels>, cx: &App) -> (Point<Pixels>
 fn present_menu(mut state: HostState, window: &mut Window, cx: &mut App) {
     state.waiting = false;
     let view = state.view.clone();
+    view.update(cx, |m, _| m.freeze_inline_root());
     // Acrylic popups (Windows 11); RF_INWINDOW_MENU=1 or a failure falls back to drawing the
     // menu inside the window.
     if !in_window_menus() {
@@ -1440,8 +1520,24 @@ impl MenuView {
         cx.notify();
     }
 
+    /// The root is measured once. If the shell did not answer before its deadline,
+    /// put its original pending row back before the window is made. That opening
+    /// can still reach the late commands from the submenu without moving any root row.
+    fn freeze_inline_root(&mut self) {
+        if self.inline_root_layout.present(self.pending.contains_key("more")) {
+            if let Some(item) = self.held.remove("more") {
+                self.root = Rc::new(insert_held_row(&self.root, item, self.keep_last_after_more));
+                self.root_gen += 1;
+            }
+        }
+    }
+
     /// Replaces the lazy submenu `key` in the top level by its (loaded) items.
     pub fn inline_pending(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        // A timed-out opening deliberately keeps a single, already positioned row.
+        if !self.inline_root_layout.can_resize() {
+            return;
+        }
         let Some(Pending::Ready(items)) = self.pending.get(key) else { return };
         let items = items.clone();
         let tail_highlighted = self.more_tail_highlighted(key);
@@ -1496,7 +1592,7 @@ impl MenuView {
         self.pending_since.remove(key);
         let empty = matches!(&p, Pending::Ready(v) if v.is_empty());
         // A held-back row joins the end, except above a selected item's trailing Properties row.
-        if !empty && matches!(p, Pending::Ready(_)) && let Some(item) = self.held.remove(key) {
+        if self.inline_root_layout.can_resize() && !empty && matches!(p, Pending::Ready(_)) && let Some(item) = self.held.remove(key) {
             let tail_highlighted = self.more_tail_highlighted(key);
             self.root = Rc::new(insert_held_row(&self.root, item, self.keep_last_after_more && key == "more"));
             if tail_highlighted {
@@ -1512,7 +1608,9 @@ impl MenuView {
         }
         // Nothing came for a submenu that has nothing else to show: its row goes, rather than opening on "No other options"
         // (issue 368: "Show more options" with nothing under it)
-        if empty {
+        // An empty late Open with / Send to result must not shrink the root either.
+        // Its stable row simply reports no options, like a timed-out extension row.
+        if empty && self.inline_root_layout.can_resize() {
             let pos = self.root.iter().position(|it| matches!(it, Item::Sub { items: Sub::Pending { key: k, fallback: None }, click: None, .. } if *k == key));
             if let Some(ix) = pos {
                 let mut root: Vec<Item> = self.root.iter().cloned().collect();
@@ -2739,6 +2837,26 @@ mod tests {
         assert_eq!(&light[0..4], &[0, 0, 0, 0], "background stays transparent on light menu");
         assert_eq!(&light[4..7], &[0, 0, 0], "foreground takes light menu dark text colour");
         assert!(light[7] > 200, "foreground stays visible");
+    }
+
+    #[test]
+    fn inline_root_waits_for_real_rows_and_only_times_out_to_a_stable_fallback() {
+        use super::{InlineRootLayout, INLINE_SHELL_WAIT, SHELL_WAIT};
+        let mut inline = InlineRootLayout::new(true);
+        assert_eq!(inline.wait(), INLINE_SHELL_WAIT);
+        assert!(inline.can_resize(), "the complete rows are merged before the first frame");
+        assert!(!inline.present(true), "a ready, empty or failed result needs no timeout fallback");
+        assert!(!inline.can_resize(), "late results cannot resize the visible root");
+
+        let mut slow = InlineRootLayout::new(true);
+        assert!(slow.present(false), "a slow handler gets one fallback row before the first frame");
+        assert!(!slow.can_resize(), "late extensions and empty submenus keep the same root bounds");
+        assert!(!slow.present(false), "presentation never inserts the fallback twice");
+
+        let mut dynamic = InlineRootLayout::new(false);
+        assert_eq!(dynamic.wait(), SHELL_WAIT);
+        assert!(!dynamic.present(false));
+        assert!(dynamic.can_resize(), "explicit submenu mode and other popups keep their existing behaviour");
     }
 
     #[test]

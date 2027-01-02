@@ -471,13 +471,12 @@ impl FolderView {
                 if let Pending::Ready(v) = &more {
                     remember_more(more_key, !v.is_empty());
                 }
-                let inline = !cx.global::<crate::settings::Settings>().menu.shell_submenu;
                 if let Some(m) = menu_weak.upgrade() {
                     m.update(cx, |m, cx| {
                         m.set_pending("more", more, cx);
                         m.set_pending("new", new, cx);
                         // Settings: shell extensions listed in the menu itself, not in a submenu
-                        if inline {
+                        if inline_more {
                             m.inline_pending("more", cx);
                         }
                     });

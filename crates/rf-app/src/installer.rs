@@ -10,13 +10,14 @@ use sha2::{Digest, Sha256};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use velopack::sources::{GithubSource, UpdateSource};
+use velopack::sources::UpdateSource;
 use velopack::{VelopackAsset, VelopackAssetFeed};
 use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp};
 
 pub const REPO: &str = "https://github.com/badung2/rustyfiles";
 pub const PACK_ID: &str = "bd-explorer-rf";
 pub const RELEASE_CHANNEL: &str = "win";
+const RELEASE_FEED_URL: &str = "https://github.com/badung2/rustyfiles/releases/latest/download/releases.win.json";
 /// AppUserModelID of the installed app (Velopack names shortcuts "velopack.<pack id>").
 pub const APP_ID: &str = "velopack.bd-explorer-rf";
 
@@ -210,43 +211,15 @@ fn any_important(releases: &[(String, String)], current: &str, target: &str) -> 
     releases.iter().any(|(tag, notes)| version_parts(tag).is_some_and(|v| v > cur && v <= tgt) && notes.contains(IMPORTANT_MARK))
 }
 
-/// The waiting version whose release notes were already read by [`learn_importance`].
-static IMPORTANCE_LEARNED: Mutex<Option<String>> = Mutex::new(None);
-
-/// Reads the latest releases' notes from GitHub and remembers whether the update to `target` is an important one. One request, only
-/// when an update was downloaded; on any failure the update is an ordinary one. Blocking. The same waiting version is asked about
-/// once. Every check used to spend one more GitHub call on notes it had already read (issue 3701).
-fn learn_importance(target: &str) {
-    if IMPORTANCE_LEARNED.lock().unwrap_or_else(|p| p.into_inner()).as_deref() == Some(target) {
-        return;
-    }
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).http_status_as_error(false).build().into();
-    let api = REPO.replace("https://github.com/", "https://api.github.com/repos/") + "/releases?per_page=15";
-    let answer = agent
-        .get(api)
-        .header("User-Agent", format!("rustyfiles/{}", version()))
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .ok()
-        .filter(|r| r.status() == 200)
-        .and_then(|mut r| r.body_mut().read_to_string().ok())
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|v| v.as_array().cloned());
-    let learned = answer.is_some();
-    let releases: Vec<(String, String)> = answer
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|r| !r["draft"].as_bool().unwrap_or(false))
-        .filter_map(|r| Some((r["tag_name"].as_str()?.to_string(), r["body"].as_str().unwrap_or("").to_string())))
-        .collect();
-    let important = any_important(&releases, &version(), target);
+/// Learn importance from the target package's own public feed notes, without a separate request
+/// to GitHub's rate-limited releases API. The stable feed publishes the latest full package.
+fn learn_importance(asset: &VelopackAsset) {
+    let releases = [(asset.Version.clone(), asset.NotesMarkdown.clone())];
+    let important = any_important(&releases, &version(), &asset.Version);
     if important {
-        log::info!("update: {target} is an important update");
+        log::info!("update: {} is an important update", asset.Version);
     }
-    *IMPORTANT.lock().unwrap_or_else(|p| p.into_inner()) = important.then(|| target.to_string());
-    if learned {
-        *IMPORTANCE_LEARNED.lock().unwrap_or_else(|p| p.into_inner()) = Some(target.to_string());
-    }
+    *IMPORTANT.lock().unwrap_or_else(|p| p.into_inner()) = important.then(|| asset.Version.clone());
 }
 static PENDING: Mutex<Option<UpdateInfo>> = Mutex::new(None);
 /// The update a check found and did not download (`State::Available`), for the About page's Download button.
@@ -306,10 +279,8 @@ fn fake_download() {
 /// Importing a legacy configuration cannot opt this fork into upstream/pre-release channels.
 pub fn set_update_channel(_channel: crate::settings::UpdateChannel) {}
 
-/// One stable feed, published by the owner's fork.
-struct ChannelSource {
-    inner: GithubSource,
-}
+/// One public stable feed, published by the owner's fork. Neither checking nor downloading needs the GitHub REST API.
+struct ChannelSource;
 
 fn stable_version(version: &str) -> Option<(u64, u64, u64)> {
     let v = version_parts(version)?;
@@ -374,20 +345,33 @@ fn nightly_feed<E: std::fmt::Display>(releases: Result<VelopackAssetFeed, E>, ni
     Ok(feed)
 }
 
+fn parse_release_feed(json: &str) -> Result<VelopackAssetFeed, velopack::Error> {
+    let mut feed: VelopackAssetFeed = serde_json::from_str(json)?;
+    feed.Assets.retain(valid_release_asset);
+    if feed.Assets.is_empty() {
+        return Err(velopack::Error::Other("The BD Explorer release feed has no valid SHA-256 full packages".into()));
+    }
+    Ok(feed)
+}
+
+fn release_asset_url(asset: &VelopackAsset) -> Result<String, velopack::Error> {
+    if !valid_release_asset(asset) { return Err(velopack::Error::Other("Invalid BD Explorer update asset".into())); }
+    // Pin the download to the selected version: a newer release may be published between check and download.
+    Ok(format!("{REPO}/releases/download/bd-explorer-{}/{}", asset.Version, asset.FileName))
+}
+
 impl UpdateSource for ChannelSource {
-    fn get_release_feed(&self, _channel: &str, app: &velopack::bundle::Manifest, staged_user_id: &str) -> Result<VelopackAssetFeed, velopack::Error> {
+    fn get_release_feed(&self, _channel: &str, app: &velopack::bundle::Manifest, _staged_user_id: &str) -> Result<VelopackAssetFeed, velopack::Error> {
         if app.id != PACK_ID { return Err(velopack::Error::Other("Unexpected installed application identity".into())); }
-        let mut feed = self.inner.get_release_feed(RELEASE_CHANNEL, app, staged_user_id)?;
-        let was_empty = feed.Assets.is_empty();
-        feed.Assets.retain(valid_release_asset);
-        if !was_empty && feed.Assets.is_empty() {
-            return Err(velopack::Error::Other("The BD Explorer release feed has no valid SHA-256 full packages".into()));
-        }
-        Ok(feed)
+        let options = velopack::HttpOptions { TimeoutMilliseconds: 18_000, ..Default::default() };
+        let json = velopack::download::download_url_as_string(RELEASE_FEED_URL, Some(&options))?;
+        parse_release_feed(&json)
     }
     fn download_release_entry(&self, asset: &VelopackAsset, local_file: &Path, progress_sender: Option<std::sync::mpsc::Sender<i16>>) -> Result<(), velopack::Error> {
-        if !valid_release_asset(asset) { return Err(velopack::Error::Other("Invalid BD Explorer update asset".into())); }
-        self.inner.download_release_entry(asset, local_file, progress_sender)
+        let url = release_asset_url(asset)?;
+        velopack::download::download_url_to_file(&url, local_file, None, |p| {
+            if let Some(sender) = &progress_sender { let _ = sender.send(p); }
+        })
     }
 }
 
@@ -408,7 +392,7 @@ fn install_packages_dir() -> Option<PathBuf> {
 
 fn manager() -> Option<UpdateManager> {
     install_packages_dir()?;
-    let manager = UpdateManager::new(ChannelSource { inner: GithubSource::new(REPO, None, false) }, None, None).ok()?;
+    let manager = UpdateManager::new(ChannelSource, None, None).ok()?;
     (manager.get_app_id() == PACK_ID && !manager.get_is_portable()).then_some(manager)
 }
 
@@ -474,7 +458,7 @@ pub fn deltas_are_the_smaller_download(deltas: &[u64], full: u64) -> bool {
     !deltas.is_empty() && sum < full
 }
 
-/// How long a check may wait on GitHub before it is called a failure. The update source has no timeout of its own: a connection that
+/// Outer guard for a release feed check (in addition to its HTTP timeout): a connection that
 /// is made and then stalls (a proxy holding the socket, a half-open link) left the card saying "Checking…" until the app was closed
 /// (a user in China, 2026-12-04: `api.github.com` answered its headers and then took over 20 s for the body, and the check never
 /// came back).
@@ -632,7 +616,7 @@ fn check_with(download: bool, quiet: bool) {
         return;
     }
     if let Some(ready) = &waiting {
-        learn_importance(&ready.Version);
+        learn_importance(ready);
     }
     if !(quiet && waiting.is_some()) {
         set(State::Checking);
@@ -657,6 +641,7 @@ fn check_with(download: bool, quiet: bool) {
                 let v = info.TargetFullRelease.Version.clone();
                 let already_verified = package_path(&info.TargetFullRelease).is_some_and(|p| verify_package(&p, &info.TargetFullRelease).is_ok());
                 if already_verified {
+                    learn_importance(&info.TargetFullRelease);
                     *PENDING.lock().unwrap_or_else(|p| p.into_inner()) = Some(*info);
                     set(State::Ready(v));
                 } else {
@@ -744,12 +729,9 @@ fn fetch(um: &UpdateManager, info: UpdateInfo) {
     let _ = progress.join();
     match result.map_err(|e| anyhow::anyhow!(e.to_string())).and_then(|()| verify_package(&path, &info.TargetFullRelease)) {
         Ok(()) => {
+            learn_importance(&info.TargetFullRelease);
             *PENDING.lock().unwrap() = Some(info);
-            // Ready first: the importance lookup is a network call of its own, and while it ran
-            // the card still said the update was downloading (issue 3319). The callers redraw
-            // once more when this returns, so an important update still gets its louder card.
-            set(State::Ready(v.clone()));
-            learn_importance(&v);
+            set(State::Ready(v));
         }
         Err(e) => set(State::Failed(e.to_string())),
     }
@@ -1075,6 +1057,27 @@ mod tests {
     }
 
     #[test]
+    fn public_feed_and_package_urls_use_no_api_and_pin_the_package_version() {
+        assert_eq!(super::RELEASE_FEED_URL, "https://github.com/badung2/rustyfiles/releases/latest/download/releases.win.json");
+        let asset = sample_asset();
+        assert_eq!(super::release_asset_url(&asset).unwrap(),
+            "https://github.com/badung2/rustyfiles/releases/download/bd-explorer-1.3.7/bd-explorer-rf-1.3.7-full.nupkg");
+        let invalid = super::VelopackAsset { FileName: "../wrong.nupkg".into(), ..asset.clone() };
+        assert!(super::release_asset_url(&invalid).is_err());
+        let json = serde_json::to_string(&super::VelopackAssetFeed { Assets: vec![invalid, asset.clone()] }).unwrap();
+        let feed = super::parse_release_feed(&json).unwrap();
+        assert_eq!(feed.Assets.len(), 1);
+        assert_eq!(feed.Assets[0].FileName, asset.FileName);
+        assert!(super::parse_release_feed(r#"{"Assets":[]}"#).is_err());
+        assert!(super::parse_release_feed("<html>unavailable</html>").is_err());
+        let source = include_str!("installer.rs");
+        let runtime = source.split("#[cfg(test)]").next().unwrap();
+        assert!(!runtime.contains("GithubSource"));
+        assert!(!runtime.contains("https://api.github.com"));
+        assert!(runtime.contains("UpdateManager::new(ChannelSource, None, None)"));
+    }
+
+    #[test]
     fn cached_update_requires_the_feed_hash_and_the_same_manifest() {
         use std::io::Write as _;
         use sha2::{Digest, Sha256};
@@ -1205,18 +1208,17 @@ mod tests {
     }
     use std::time::Duration;
 
-    /// Manual, needs the network: the update source's TLS setup (vendor/velopack: Windows' certificate store, issue 121) reaches
-    /// GitHub. `cargo test -p rf-app --lib installer::tests::github_answers_through_the_windows_store -- --ignored --nocapture`
+    /// Manual, needs the network: use the production URL and Velopack TLS setup (Windows certificate store).
+    /// `cargo test -p rf-app --lib installer::tests::github_answers_through_the_windows_store -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn github_answers_through_the_windows_store() {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
-            .build()
-            .into();
-        let body = agent.get("https://api.github.com/repos/badung2/rustyfiles/releases?per_page=1").call().unwrap().body_mut().read_to_string().unwrap();
-        println!("{} bytes", body.len());
-        assert!(body.contains("releases.win.json"));
+        let options = velopack::HttpOptions { TimeoutMilliseconds: 18_000, ..Default::default() };
+        let body = velopack::download::download_url_as_string(super::RELEASE_FEED_URL, Some(&options)).unwrap();
+        let feed = super::parse_release_feed(&body).unwrap();
+        for asset in feed.Assets {
+            println!("{}: {}", asset.Version, super::release_asset_url(&asset).unwrap());
+        }
     }
 
     /// The patch step after a delta download has no percent: the card says the update is being
