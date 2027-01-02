@@ -1906,7 +1906,7 @@ pub struct Settings {
     /// Files before folders (ignored while `folders_first` is on).
     pub files_first: bool,
     /// A list in descending order has its folders at the end, one in ascending order at the top, as in File Explorer (issue
-    /// 5179). On by default on Windows.
+    /// 5179), except that Windows Type sorting keeps the folder group in place. On by default on Windows.
     pub folders_follow_sort: bool,
     /// Whether the fork's original folder-first default has already been migrated.
     pub bd_explorer_folder_order_migrated: bool,

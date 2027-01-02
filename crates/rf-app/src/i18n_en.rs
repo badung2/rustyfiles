@@ -637,7 +637,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Tarihe, boyuta, türe veya başka bir sütuna göre sıralamada klasörler ve dosyalar karışık durur.", "Sorted by date, size, type or another column, folders and files are mixed."),
     // (issue 5179)
     ("Klasörler sıralamayla birlikte döner", "Folders follow the sort direction"),
-    ("Azalan sırada klasörler Dosya Gezgini'ndeki gibi listenin sonuna geçer, artan sırada başa döner.", "In descending order the folders go to the end of the list, as in File Explorer, and in ascending order back to the top."),
+    ("Azalan sırada klasörler listenin sonuna geçer, artan sırada başa döner. Windows'ta türe göre sıralama klasör grubunu yerinde tutar.", "Descending order moves the folders to the end, and ascending order back to the top. On Windows, sorting by type keeps the folder group in place."),
     ("Önizleme bölmesi  (Alt+P)", "Preview pane  (Alt+P)"),
     ("Özellikler  (Alt+Enter)", "Properties  (Alt+Enter)"),
     ("Paylaş", "Share"),

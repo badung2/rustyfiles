@@ -39,6 +39,17 @@ impl SortDir {
     }
 }
 
+/// Whether Explorer-style separated file and folder groups switch ends in descending order.
+/// Windows Details reverses the groups for Name, dates and Size but not for Type. A custom
+/// property (even when the fixed key underneath it is Type) keeps the existing direction rule.
+pub fn reverse_folder_groups(key: SortKey, descending: bool, property_sort: bool) -> bool {
+    reverse_folder_groups_for_platform(key, descending, property_sort, cfg!(windows))
+}
+
+fn reverse_folder_groups_for_platform(key: SortKey, descending: bool, property_sort: bool, windows: bool) -> bool {
+    descending && (!windows || property_sort || key != SortKey::Type)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SortSpec {
     pub key: SortKey,
@@ -1382,6 +1393,16 @@ mod tests {
     /// The chain after a sort by size (what most of these tests sort by).
     fn then_of(list: &[(SortKey, SortDir)]) -> SortThen {
         SortThen::from_list(SortKey::Size, list)
+    }
+
+    #[test]
+    fn explorer_type_sort_does_not_reverse_the_folder_group() {
+        for key in [SortKey::Name, SortKey::Modified, SortKey::Created, SortKey::Size, SortKey::Type] {
+            assert!(!reverse_folder_groups_for_platform(key, false, false, true));
+            assert_eq!(reverse_folder_groups_for_platform(key, true, false, true), key != SortKey::Type);
+            assert!(reverse_folder_groups_for_platform(key, true, false, false), "other platforms keep the existing rule");
+        }
+        assert!(reverse_folder_groups_for_platform(SortKey::Type, true, true, true), "a property sort is not a Type sort");
     }
 
     #[test]

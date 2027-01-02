@@ -363,7 +363,7 @@ fn forget_folders(map: &mut HashMap<String, FolderLayout>) -> usize {
 fn apply_order(map: &mut HashMap<String, FolderLayout>, up: (bool, bool), down: (bool, bool)) -> bool {
     let mut changed = false;
     for l in map.values_mut() {
-        let (dirs_first, files_first) = if l.desc { down } else { up };
+        let (dirs_first, files_first) = if rf_core::sort::reverse_folder_groups(l.sort, l.desc, l.sort_property.is_some()) { down } else { up };
         if (l.dirs_first, l.files_first) != (dirs_first, files_first) {
             l.dirs_first = dirs_first;
             l.files_first = files_first;
@@ -815,6 +815,22 @@ mod tests {
         map.get_mut("c:\\a").unwrap().desc = false;
         apply_order(&mut map, (true, false), (false, true));
         assert!(map["c:\\a"].dirs_first && map["c:\\b"].files_first, "each by its own direction (issue 5179)");
+    }
+
+    #[test]
+    fn type_sort_keeps_folder_groups_when_settings_change_on_windows() {
+        let mut property = layout(SortKey::Type);
+        property.sort_property = Some("System.Subject".into());
+        let mut map = HashMap::from([
+            ("type".into(), layout(SortKey::Type)),
+            ("property".into(), property),
+            ("date".into(), layout(SortKey::Modified)),
+        ]);
+        apply_order(&mut map, (true, false), (false, true));
+        assert_eq!(map["type"].dirs_first, cfg!(windows));
+        assert_eq!(map["type"].files_first, !cfg!(windows));
+        assert!(map["property"].files_first);
+        assert!(map["date"].files_first);
     }
 
     #[test]

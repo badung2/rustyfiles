@@ -2899,8 +2899,8 @@ impl FolderView {
             sort: SortSpec {
                 key: visible_sort_key(prefs.default_sort),
                 dir: if prefs.default_sort_desc { SortDir::Desc } else { SortDir::Asc },
-                dirs_first: folder_order(&prefs, prefs.default_sort_desc).0,
-                files_first: folder_order(&prefs, prefs.default_sort_desc).1,
+                dirs_first: folder_order_for(&prefs, prefs.default_sort, prefs.default_sort_desc).0,
+                files_first: folder_order_for(&prefs, prefs.default_sort, prefs.default_sort_desc).1,
             },
             sort_then: SortThen::from_list(visible_sort_key(prefs.default_sort), &prefs.default_sort_then),
             group: GroupBy::None,
@@ -6365,7 +6365,7 @@ impl FolderView {
                 s.default_sort_then = l.then.to_list();
             }
             // (folders at the end only because the list is in descending order: the settings keep where they start, issue 5179)
-            let turned = s.folders_follow_sort && l.desc;
+            let turned = s.folders_follow_sort && rf_core::sort::reverse_folder_groups(l.sort, l.desc, l.sort_property.is_some());
             (s.folders_first, s.files_first) = if turned { (l.files_first, l.dirs_first) } else { (l.dirs_first, l.files_first) };
             s.default_group = group;
         });
@@ -6436,7 +6436,7 @@ impl FolderView {
         let s = cx.global::<crate::settings::Settings>();
         let (up, down) = (folder_order(s, false), folder_order(s, true));
         crate::layouts::set_order_everywhere(up, down, cx);
-        let order = if self.sort.dir == SortDir::Desc { down } else { up };
+        let order = if rf_core::sort::reverse_folder_groups(self.sort.key, self.sort.dir == SortDir::Desc, self.props.sort_active()) { down } else { up };
         let spec = SortSpec { dirs_first: order.0, files_first: order.1, ..self.sort };
         if spec == self.sort {
             return;
@@ -6716,8 +6716,8 @@ fn folder_layout_from_settings(p: &Path, s: &crate::settings::Settings) -> (crat
                         view: if grid { 1 } else { 0 },
                         sort: if grid { s.default_sort } else { rf_core::SortKey::Modified },
                         desc: if grid { s.default_sort_desc } else { true },
-                        dirs_first: folder_order(s, !grid || s.default_sort_desc).0,
-                        files_first: folder_order(s, !grid || s.default_sort_desc).1,
+                        dirs_first: folder_order_for(s, if grid { s.default_sort } else { SortKey::Modified }, !grid || s.default_sort_desc).0,
+                        files_first: folder_order_for(s, if grid { s.default_sort } else { SortKey::Modified }, !grid || s.default_sort_desc).1,
                         explorer_order: true,
                         row_size: s.default_row_size.min(ROW_SIZES.len() as u8 - 1),
                         grid_size: s.default_grid_size.min(GRID_SIZES.len() as u8 - 1),
@@ -6749,8 +6749,8 @@ fn default_shared_layout(s: &crate::settings::Settings) -> crate::layouts::Folde
         },
         sort: s.default_sort,
         desc: s.default_sort_desc,
-        dirs_first: folder_order(s, s.default_sort_desc).0,
-        files_first: folder_order(s, s.default_sort_desc).1,
+        dirs_first: folder_order_for(s, s.default_sort, s.default_sort_desc).0,
+        files_first: folder_order_for(s, s.default_sort, s.default_sort_desc).1,
         explorer_order: true,
         row_size: s.default_row_size.min(ROW_SIZES.len() as u8 - 1),
         grid_size: s.default_grid_size.min(GRID_SIZES.len() as u8 - 1),
@@ -7045,7 +7045,8 @@ impl FolderView {
     pub fn set_sort_spec(&mut self, spec: SortSpec, cx: &mut Context<Self>) {
         let spec = SortSpec { key: visible_sort_key(spec.key), ..spec };
         // (choosing where the folders go changes neither the key nor the direction, and stands)
-        let spec = if (spec.key, spec.dir) == (self.sort.key, self.sort.dir) { spec } else { folders_follow(spec, cx.global()) };
+        let property_sort = self.props.sort_active() && spec.key == self.sort.key;
+        let spec = if (spec.key, spec.dir) == (self.sort.key, self.sort.dir) { spec } else { folders_follow_mode(spec, cx.global(), property_sort) };
         // a list sorted by a property column follows a change of direction or folder order
         if self.props_sort_spec_changed(spec, cx) {
             // (the list keeps its order until the property sort has been made again)
@@ -15912,28 +15913,35 @@ fn arrow_has_neighbour(vi: usize, len: usize, row_step: isize, forward: bool) ->
 }
 
 /// Where Settings puts the folders in a list sorted ascending or descending, as (folders first, files first). With
-/// "folders_follow_sort" on, a descending list has them at the other end, whatever it is sorted by, as in File Explorer
-/// (issue 5179); a list that mixes the two stays mixed.
+/// "folders_follow_sort" on, a reversed folder group goes to the other end; a list that mixes the two stays mixed.
 fn folder_order(s: &crate::settings::Settings, desc: bool) -> (bool, bool) {
     let (dirs, files) = (s.folders_first, !s.folders_first && s.files_first);
     if s.folders_follow_sort && desc { (files, dirs) } else { (dirs, files) }
 }
 
+fn folder_order_for(s: &crate::settings::Settings, key: SortKey, desc: bool) -> (bool, bool) {
+    folder_order(s, rf_core::sort::reverse_folder_groups(key, desc, false))
+}
+
 fn layout_sort_spec(l: &crate::layouts::FolderLayout, s: &crate::settings::Settings) -> SortSpec {
     let spec = SortSpec { key: visible_sort_key(l.sort), dir: if l.desc { SortDir::Desc } else { SortDir::Asc }, dirs_first: l.dirs_first, files_first: l.files_first };
-    if l.explorer_order { spec } else { folders_follow(spec, s) }
+    if l.explorer_order { spec } else { folders_follow_mode(spec, s, l.sort_property.is_some()) }
 }
 
 /// A sort the user just chose, with its folders where "folders_follow_sort" puts them; as it is with that off, and in a folder
 /// whose own choice is to mix files and folders.
 fn folders_follow(spec: SortSpec, s: &crate::settings::Settings) -> SortSpec {
+    folders_follow_mode(spec, s, false)
+}
+
+fn folders_follow_mode(spec: SortSpec, s: &crate::settings::Settings, property_sort: bool) -> SortSpec {
     if !s.folders_follow_sort || !(spec.dirs_first || spec.files_first) {
         return spec;
     }
-    let desc = spec.dir == SortDir::Desc;
-    let (dirs_first, files_first) = match folder_order(s, desc) {
+    let reverse = rf_core::sort::reverse_folder_groups(spec.key, spec.dir == SortDir::Desc, property_sort);
+    let (dirs_first, files_first) = match folder_order(s, reverse) {
         // (mixed in Settings, but not in this folder: the folders start at the top)
-        (false, false) => (!desc, desc),
+        (false, false) => (!reverse, reverse),
         order => order,
     };
     SortSpec { dirs_first, files_first, ..spec }
@@ -17244,8 +17252,12 @@ mod rename_column_tests {
         let turned = folders_follow(down, &s);
         assert!(turned.files_first && !turned.dirs_first, "Z to A: at the end");
         assert_eq!(folders_follow(SortSpec { dir: SortDir::Asc, ..turned }, &s), up, "and back at the top");
-        // File Explorer goes by the direction alone: the newest first has the folders at the end too
+        // Newest first has the folders at the end too; Type is the Windows exception.
         assert!(folders_follow(up.with_key(SortKey::Modified), &s).files_first);
+        let type_desc = SortSpec { key: SortKey::Type, ..down };
+        assert_eq!(folders_follow(type_desc, &s).dirs_first, cfg!(windows));
+        assert_eq!(super::folder_order_for(&s, SortKey::Type, true), (cfg!(windows), !cfg!(windows)));
+        assert!(super::folders_follow_mode(type_desc, &s, true).files_first, "a custom property still follows its direction");
         let mixed = SortSpec { dirs_first: false, files_first: false, ..down };
         assert_eq!(folders_follow(mixed, &s), mixed, "a folder that mixes them stays mixed");
         (s.folders_first, s.files_first) = (false, true);
