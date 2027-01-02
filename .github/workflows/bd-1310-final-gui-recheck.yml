@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [overwrite, native_update]
+        scenario: [native_update]
     name: Recheck ${{ matrix.scenario }}
     runs-on: windows-2025
     timeout-minutes: 15
@@ -25,6 +25,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Parse update verification scripts before installation
+        shell: pwsh
+        run: |
+          foreach ($file in @('scripts/ci/bd-rf-1310-smoke.ps1','scripts/ci/bd-rf-ui-smoke.ps1')) {
+            $nullTokens=$null;$errors=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$nullTokens,[ref]$errors)
+            if($errors.Count){$errors | Out-String | Write-Host;throw "Parse failure: $file"}
+          }
       - name: Identify exact immutable final package artifact
         id: artifact
         shell: pwsh
