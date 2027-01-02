@@ -652,6 +652,47 @@ pub fn program(id: &str) -> Option<PathBuf> {
     Some(dir_of(id)?.join(&i.version).join(&i.exe))
 }
 
+/// The store's Open action is for standalone add-ons, not the integrated downloads/cloud helpers.
+pub(crate) fn standalone_program(id: &str) -> Option<PathBuf> {
+    (id != crate::hyperdownload::ID && id != "hyperdrive").then(|| program(id)).flatten()
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SidebarAddon {
+    pub id: String,
+    pub name: String,
+    pub exe: PathBuf,
+}
+
+/// Collect the installed programs without asking the network, using the same validated install paths as the store.
+#[cfg(windows)]
+pub(crate) fn sidebar_addons() -> Vec<SidebarAddon> {
+    let ids = [root(), old_root()].into_iter().flatten()
+        .filter_map(|r| std::fs::read_dir(r).ok()).flatten().flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    sidebar_addons_for(ids, standalone_program)
+}
+
+#[cfg(any(windows, test))]
+fn sidebar_addon_name(id: &str) -> String {
+    static NAMES: std::sync::OnceLock<std::collections::HashMap<String, String>> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| serde_json::from_str::<Manifest>(include_str!("../../../addons.json"))
+        .map(|list| list.addons.into_iter().map(|a| (a.id, a.name)).collect()).unwrap_or_default());
+    names.get(id).cloned().unwrap_or_else(|| id.to_string())
+}
+
+#[cfg(windows)]
+fn sidebar_addons_for(ids: impl IntoIterator<Item = String>, resolve: impl Fn(&str) -> Option<PathBuf>) -> Vec<SidebarAddon> {
+    let mut apps: Vec<_> = ids.into_iter().filter_map(|id| {
+        let exe = resolve(&id)?;
+        Some(SidebarAddon { name: sidebar_addon_name(&id), id, exe })
+    }).collect();
+    apps.sort_by_key(|a| (rf_core::entry::fold_case(&a.name), a.id.clone()));
+    apps
+}
+
 /// Whether `a` is a newer version than `b` (dotted numbers; a part that is not a number counts as 0).
 pub fn newer(a: &str, b: &str) -> bool {
     let parts = |v: &str| -> Vec<u64> { v.trim_start_matches('v').split(['.', '-']).take(3).map(|p| p.parse().unwrap_or(0)).collect() };
@@ -1188,6 +1229,25 @@ mod tests {
         for bad in ["bytes 0-199/200", "bytes */200", "100-199/200", ""] {
             assert!(!super::starts_at(bad, 100), "{bad}");
         }
+    }
+
+    #[test]
+    fn sidebar_uses_catalog_names_without_contacting_the_store() {
+        assert_eq!(super::sidebar_addon_name("rusty-rdc"), "RUSTY-RDC");
+        assert_eq!(super::sidebar_addon_name("rustynotes"), "RustyNotes");
+        assert_eq!(super::sidebar_addon_name("new-addon"), "new-addon");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sidebar_only_lists_resolved_programs_in_name_order() {
+        let ids = ["rustynotes", "hyperdrive", "rusty-rdc", "broken"].map(str::to_string);
+        let apps = super::sidebar_addons_for(ids, |id| {
+            matches!(id, "rustynotes" | "rusty-rdc").then(|| std::path::PathBuf::from(format!("{id}.exe")))
+        });
+        assert_eq!(apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["rusty-rdc", "rustynotes"]);
+        assert!(super::standalone_program("hyperdrive").is_none());
+        assert!(super::standalone_program(crate::hyperdownload::ID).is_none());
     }
 
     #[test]

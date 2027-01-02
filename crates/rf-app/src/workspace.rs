@@ -11597,6 +11597,44 @@ impl Workspace {
         Some(list.into_any_element())
     }
 
+    /// An add-on launcher follows the ordinary sidebar row's sizing, without impersonating a navigable folder.
+    #[cfg(windows)]
+    fn sidebar_addon_row(&self, id: ElementId, label: String, exe: Option<&Path>, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let rail = self.sidebar_rail;
+        let from_rail = self.in_rail_peek();
+        let s = cx.global::<crate::settings::Settings>();
+        let windows_theme = s.windows_file_explorer_theme;
+        let compact = s.sidebar_compact || s.sidebar_extra_compact;
+        let medium = s.sidebar_medium && !compact;
+        let extra_compact = s.sidebar_extra_compact;
+        let percent = s.sidebar_text_percent;
+        let text_scale = if percent == 0 { 1. } else { f32::from(percent.clamp(75, 125)) / 100. };
+        let metrics = crate::settings::explorer_metrics();
+        let row_h = sidebar_row_height(sidebar_row_base_height(metrics, windows_theme, rail, from_rail), compact, medium, extra_compact);
+        let icon_px = sidebar_icon_px(s);
+        let icon_px = if rail || from_rail { icon_px.max(RAIL_ICON) } else { icon_px };
+        let picture = exe.and_then(|path| self.images.update(cx, |images, cx| images.shell_icon_ui(&path.to_string_lossy(), icon_px as u32, cx)));
+        let picture = match picture {
+            Some(im) => img(im).size(px(icon_px)).object_fit(ObjectFit::Contain).into_any_element(),
+            None => Icon::new(L::Package).size(px(icon_px)).text_color(p.accent).into_any_element(),
+        };
+        h_flex().id(id).role(Role::Button).aria_label(label.clone())
+            .flex_shrink_0().min_h(px(row_h))
+            .when(windows_theme, |d| d.pl(if rail { px(8.) } else { px(24.) }).pr(px(8.)))
+            .when(!windows_theme, |d| d.px_2())
+            .when(from_rail, |d| d.pl(px(rail_peek_icon_pad(windows_theme, icon_px, crate::settings::text_rem()))))
+            .when(!compact && !medium, |d| d.py_1())
+            .when(medium, |d| d.py(px(2.)))
+            .when(!rail, |d| d.gap(px(if windows_theme { 4. } else { 8. })))
+            .items_center().when(rail, |d| d.justify_center())
+            .rounded(theme::RADIUS_SM)
+            .map(|d| if metrics { d.text_size(px(12.)) } else { d.text_sm() })
+            .when(percent != 0, |d| if metrics { d.text_size(px(12. * text_scale)) } else { d.text_size(px(14. * text_scale)).line_height(px((20. * text_scale).round())) })
+            .hover(|d| d.bg(p.hover)).cursor_pointer()
+            .child(div().flex_shrink_0().child(picture))
+            .when(!rail, |d| d.child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(label)))
+    }
+
     fn render_sidebar(&mut self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // (the places' rows are recorded again as they are made, for the keyboard of Tab's round: see `sidebar_key`)
         self.sidebar_kb_rows.borrow_mut().clear();
@@ -12212,6 +12250,24 @@ impl Workspace {
             col = col.children(net_drive_rows);
             if drive_tree && net_apart {
                 col = self.append_drive_tree(col, sidebar_tree::DriveTreeSection::Network, &cur, shown_elsewhere, p, cx);
+            }
+        }
+        #[cfg(windows)]
+        if self.picker.is_none() {
+            col = col.child(self.sidebar_fold(header(t!("Eklentiler")), t!("Eklentiler"), "addons", folded("addons"), rail, p, cx));
+            if !folded("addons") {
+                col = col.child(self.sidebar_addon_row("sb-addon-store".into(), t!("Eklenti mağazası").into(), None, p, cx)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.navigate(Location::Settings, window, cx);
+                        crate::settings_view::open_addons(window, cx);
+                        this.focus_active(window, cx);
+                    })));
+                for app in crate::addons_page::sidebar_apps(cx) {
+                    let id = app.id;
+                    let row_id = ElementId::Name(format!("sb-addon-{id}").into());
+                    col = col.child(self.sidebar_addon_row(row_id, app.name, Some(&app.exe), p, cx)
+                        .on_click(move |_, _, cx| crate::addons_page::open_sidebar_addon(id.clone(), cx)));
+                }
             }
         }
         // Space before the remaining scrolling rows only; there is no empty Tags section.

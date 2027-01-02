@@ -34,6 +34,8 @@ struct Busy {
 
 #[derive(Default)]
 struct State {
+    #[cfg(windows)]
+    sidebar_apps: Vec<addons::SidebarAddon>,
     /// Cached `addons::installed(id)` results keyed by `addons::CHANGES`, populated off the UI thread.
     installed_cache: HashMap<String, (u64, Option<addons::Installed>)>,
     installed_checking: std::collections::HashSet<String>,
@@ -1270,17 +1272,69 @@ pub(crate) fn watch_pages(cx: &mut App) {
         return;
     }
     cx.spawn(async move |cx| {
-        let mask = cx
-            .background_spawn(async { PAGES.iter().enumerate().filter(|(_, (id, _))| addons::installed(id).is_some()).fold(0u8, |m, (i, _)| m | (1 << i)) })
-            .await;
-        let changed = PAGES_INSTALLED.swap(mask, Ordering::Relaxed) != mask;
-        // (the first read is drawn even when it found none: a page kept for it is left then, see `settings_view::render`)
-        let first = !PAGES_KNOWN.swap(true, Ordering::Relaxed);
-        if changed || first {
-            cx.update(|cx| cx.refresh_windows());
-        }
+        let (mask, apps) = cx.background_spawn(async {
+            let mask = PAGES.iter().enumerate().filter(|(_, (id, _))| addons::installed(id).is_some()).fold(0u8, |m, (i, _)| m | (1 << i));
+            #[cfg(windows)]
+            let apps = addons::sidebar_addons();
+            #[cfg(not(windows))]
+            let apps = ();
+            (mask, apps)
+        }).await;
+        cx.update(|cx| {
+            // A second install/removal may have started a newer scan while this worker was reading.
+            if PAGES_READ_AT.load(Ordering::Relaxed) != now { return; }
+            let changed = PAGES_INSTALLED.swap(mask, Ordering::Relaxed) != mask;
+            // (the first read is drawn even when it found none: a page kept for it is left then, see `settings_view::render`)
+            let first = !PAGES_KNOWN.swap(true, Ordering::Relaxed);
+            #[cfg(windows)]
+            let sidebar_changed = {
+                let old = &mut state(cx).sidebar_apps;
+                let changed = *old != apps;
+                *old = apps;
+                changed
+            };
+            #[cfg(not(windows))]
+            let sidebar_changed = { let _ = apps; false };
+            if changed || first || sidebar_changed {
+                cx.refresh_windows();
+            }
+        });
     })
     .detach();
+}
+
+/// Installed add-on launchers, kept current by the store's installation generation.
+#[cfg(windows)]
+pub(crate) fn sidebar_apps(cx: &mut App) -> Vec<addons::SidebarAddon> {
+    watch_pages(cx);
+    let st = state(cx);
+    let mut apps = st.sidebar_apps.clone();
+    if let Some(Ok(manifest)) = &st.manifest {
+        for app in &mut apps {
+            if let Some(info) = manifest.addons.iter().find(|a| a.id == app.id) {
+                app.name.clone_from(&info.name);
+            }
+        }
+        apps.sort_by_key(|a| (rf_core::entry::fold_case(&a.name), a.id.clone()));
+    }
+    apps
+}
+
+/// Clicking launches the current installed version, not a path from a stale row or the online catalog.
+#[cfg(windows)]
+pub(crate) fn open_sidebar_addon(id: String, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let requested = id.clone();
+        let exe = cx.background_spawn(async move { addons::standalone_program(&requested) }).await;
+        cx.update(|cx| {
+            if let Some(exe) = exe {
+                start_program(exe, (id == "hypersnip").then_some("--snip"), cx);
+            } else {
+                state(cx).sidebar_apps.retain(|a| a.id != id);
+                cx.refresh_windows();
+            }
+        });
+    }).detach();
 }
 
 /// Opens an installed add-on's page in Settings.
@@ -1862,7 +1916,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
             let mut row = h_flex().gap_2().flex_wrap().items_center();
             // a program of its own (HyperTask, RustyWallpaper, Atonacht): opened from here. It had no other way in (Discord, 2026-12-10: "I don't even know how
             // to start it"). HyperDownload is not: it runs in the background and its window is the app's Downloads page.
-            let program = (id != crate::hyperdownload::ID && id != "hyperdrive").then(|| addons::program(&id)).flatten();
+            let program = addons::standalone_program(&id);
             let can_open = program.is_some();
             if let Some(exe) = program {
                 // hypersnip's own start is its settings window, so its card says so with a Settings button, and Open takes a snip
