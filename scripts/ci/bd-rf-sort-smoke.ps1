@@ -186,10 +186,25 @@ function Press-Header([IntPtr]$Window, $Header, [bool]$Native) {
     Focus-App $Window
     $box = $Header.Current.BoundingRectangle
     if ($box.IsEmpty -or $box.Width -lt 10 -or $box.Height -lt 5) { throw 'Invalid BD Explorer header bounds' }
+    # GPUI's header accessibility bounds can extend past the clipped list into the preview pane.
+    # Click only the visible column area, away from resize handles; never send a click outside it.
+    $list = Wait-Value 'BD Explorer file list' {
+        Get-Elements $Window | Where-Object {
+            $_.Current.Name -ceq 'File list' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::List
+        } | Select-Object -First 1
+    }
+    $listBox = $list.Current.BoundingRectangle
+    $screen = [Windows.Forms.Screen]::FromHandle($Window).WorkingArea
+    $left = [Math]::Max([Math]::Max($box.Left + 3, $listBox.Left + 3), $screen.Left + 2)
+    $right = [Math]::Min([Math]::Min($box.Right - 3, $listBox.Right - 3), $screen.Right - 2)
+    $y = $box.Y + $box.Height / 2
+    if ($right - $left -lt 8 -or $y -lt $screen.Top -or $y -ge $screen.Bottom) {
+        throw "BD Explorer header not visibly clickable: $($Header.Current.Name), header=$box, file list=$listBox, screen=$screen"
+    }
     $prior = New-Object BDSortInput+Point
     [void][BDSortInput]::GetCursorPos([ref]$prior)
     try {
-        [void][BDSortInput]::SetCursorPos([int]($box.X + $box.Width / 2), [int]($box.Y + $box.Height / 2))
+        [void][BDSortInput]::SetCursorPos([int](($left + $right) / 2), [int]$y)
         [BDSortInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
         [BDSortInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
     } finally {
@@ -324,6 +339,7 @@ language = "en"
 default_view = "details"
 default_group = "none"
 show_extensions = true
+preview_open = false
 run_in_background = false
 sync_layout = $sync
 "@ | Set-Content -LiteralPath (Join-Path $env:BD_EXPLORER_RF_CONFIG_DIR 'settings.toml') -Encoding UTF8
