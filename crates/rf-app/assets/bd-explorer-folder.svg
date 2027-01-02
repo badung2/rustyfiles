@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>BD Explorer folder — original artwork</title>
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2="0.25" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#FFD881"/><stop offset="1" stop-color="#EAA02C"/>
+    </linearGradient>
+    <linearGradient id="page" x1="0" y1="0" x2="0.35" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#6EB7F1"/><stop offset="1" stop-color="#2672C1"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="0.2" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#FFE493"/><stop offset="0.58" stop-color="#FFD36B"/><stop offset="1" stop-color="#F5B747"/>
+    </linearGradient>
+  </defs>
+  <path d="M22 48Q22 36 34 36H96Q105 36 112 43L130 60H224Q238 60 238 74V204Q238 219 223 219H35Q20 219 20 204Z" fill="#B2782C" opacity=".16" transform="translate(0 3)"/>
+  <path d="M19 47Q19 32 34 32H96Q105 32 112 39L130 56H222Q236 56 236 70V203Q236 216 223 216H32Q19 216 19 203Z" fill="url(#back)" stroke="#D5983A" stroke-width="1.2"/>
+  <path d="M81 65H199L217 83V154H81Q70 154 70 143V76Q70 65 81 65Z" fill="url(#page)" stroke="#2B78C9" stroke-width="1.35"/>
+  <path d="M199 65V76Q199 83 206 83H217Z" fill="#C0E3FF"/>
+  <path d="M91 91H175" fill="none" stroke="#DCEEFF" stroke-width="6" stroke-linecap="round" opacity=".82"/>
+  <path d="M15 104Q15 94 26 94H81Q89 94 95 101L108 115H229Q241 115 241 127L232 205Q230 219 217 219H35Q22 219 20 206Z" fill="url(#front)" stroke="#E5AB44" stroke-width="1.2"/>
+  <path d="M26 95H81Q89 95 95 102L108 115H229" fill="none" stroke="#FFF0BA" stroke-width="2.1" stroke-linecap="round" opacity=".8"/>
+</svg>
