@@ -256,38 +256,7 @@ try{
   Start-Sleep -Milliseconds 800
   $before=Observe '01-check-button' 'Check for updates' 30
   Click-Label $before 'Check for updates'
-  $available=Observe '02-update-available' 'New version available|1\.3\.10|^Download 45
-  Check 'public_check_available' $true
-  Check 'manual_check_no_package_download' (@(Get-ChildItem -LiteralPath (Join-Path $root 'packages') -Filter '*.nupkg' -File).Count -eq 0)
-  Click-Label $available 'Download'
-  $ready=Observe '03-update-ready' '1\.3\.10\s*[·•.]?\s*Update ready|Restart and update' 240
-  Check 'public_download_ready' $true
-  $target=Join-Path $root 'packages/bd-explorer-rf-1.3.10-full.nupkg'
-  Check 'downloaded_exact_size' ((Get-Item -LiteralPath $target).Length -eq 89942059)
-  $proof.downloaded_sha256=(Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
-  Check 'downloaded_exact_sha' ($proof.downloaded_sha256 -ceq '93ac91ccca98246d457b49e294e18e2823e3167e6a405514434d880ca42964f4')
-  Check 'no_partial_packages' (@(Get-ChildItem -LiteralPath (Join-Path $root 'packages') -Filter '*.partial' -File).Count -eq 0)
-  $proof.proxy_connections=@(Read-ProxyLog|Select-Object -Skip $preflightCount)
-  Check 'actual_candidate_used_proxy' (@($proof.proxy_connections|Where-Object {$_.host -eq 'github.com' -and $_.decision -eq 'allowed'}).Count -gt 0)
-  Check 'actual_package_cdn_used_proxy' (@($proof.proxy_connections|Where-Object {$_.host -in @('release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com') -and $_.decision -eq 'allowed'}).Count -gt 0)
-  Check 'zero_candidate_rest_calls' (@($proof.proxy_connections|Where-Object {$_.host -eq 'api.github.com'}).Count -eq 0)
-  Check 'candidate_not_restarted_or_replaced' (!$app.HasExited -and (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ieq $actual[0].sha256)
-  $proof.pass=$true
-}catch{
-  $proof.error=$_.ToString()
-  throw
-}finally{
-  if($app -and !$app.HasExited){
-    $null=$app.CloseMainWindow()
-    if(!$app.WaitForExit(15000)){Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue}
-  }
-  if($proxy -and !$proxy.HasExited){Stop-Process -Id $proxy.Id -Force -ErrorAction SilentlyContinue}
-  if(!$proof.proxy_connections.Count){$proof.proxy_connections=@(Read-ProxyLog)}
-  foreach($key in $oldEnv.Keys){[Environment]::SetEnvironmentVariable($key,$oldEnv[$key],'Process')}
-  $proof|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $OutputDirectory 'public-updater-proof.json') -Encoding utf8
-  $proof|ConvertTo-Json -Depth 8 -Compress|Write-Host
-}
- 45
+  $available=Observe '02-update-available' 'New version available|1\.3\.10|^Download$' 45
   Check 'public_check_available' $true
   Check 'manual_check_no_package_download' (@(Get-ChildItem -LiteralPath (Join-Path $root 'packages') -Filter '*.nupkg' -File).Count -eq 0)
   Click-Label $available 'Download'
