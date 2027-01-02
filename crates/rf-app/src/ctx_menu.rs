@@ -1492,6 +1492,13 @@ impl FolderView {
         let context_style = matches!(&which, BarMenu::More) || original_icons;
         let items = match which {
             BarMenu::New if self.location().cloud_address().is_some() => vec![own_new_folder(&me), own_new_text(&me)],
+            #[cfg(windows)]
+            BarMenu::New => {
+                let Some(dir) = self.current_dir() else { return };
+                show_toolbar_new(&me, dir, pos, original_icons, window, cx);
+                return;
+            }
+            #[cfg(not(windows))]
             BarMenu::New => {
                 let Some(dir) = self.current_dir() else { return };
                 let menu = Menu { quick: Vec::new(), items: own_new_items(&me) };
@@ -1703,6 +1710,436 @@ impl FolderView {
         } else {
             fluent_menu::show(Menu { quick: Vec::new(), items }, pos, window, cx);
         }
+    }
+}
+
+// The toolbar's New templates are metadata, not live IContextMenu objects or command ids.
+// Unlike the file-list context menu, these rows do not need a new Shell session every time the dropdown opens.
+#[cfg(windows)]
+const NEW_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(windows)]
+const NEW_CACHE_LIMIT: usize = 8;
+#[cfg(windows)]
+const NEW_REQUEST_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(windows)]
+type NewWaiter = (Me, WeakEntity<fluent_menu::MenuView>);
+#[cfg(windows)]
+struct NewCacheEntry {
+    dir: PathBuf,
+    generation: u32,
+    at: std::time::Instant,
+    templates: Rc<Vec<ShellItem>>,
+}
+
+#[cfg(windows)]
+struct NewRequest {
+    token: u64,
+    generation: u32,
+    at: std::time::Instant,
+    waiter: Option<NewWaiter>,
+}
+#[cfg(windows)]
+enum NewLoadStart {
+    Start(u64),
+    Coalesced,
+    Busy(Option<NewWaiter>),
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct NewTemplateCache {
+    entries: std::collections::VecDeque<NewCacheEntry>,
+    loading: std::collections::HashMap<PathBuf, NewRequest>,
+    next: u64,
+}
+
+#[cfg(windows)]
+impl NewTemplateCache {
+    /// Association notifications invalidate the data immediately. A same-generation stale entry is
+    /// still safe to display while it refreshes; selecting any template always validates it anew.
+    fn get(&mut self, dir: &std::path::Path, generation: u32, now: std::time::Instant) -> Option<(Rc<Vec<ShellItem>>, bool)> {
+        self.entries.retain(|e| e.generation == generation);
+        let ix = self.entries.iter().position(|e| e.dir == dir)?;
+        let entry = self.entries.remove(ix)?;
+        let stale = now.saturating_duration_since(entry.at) >= NEW_CACHE_TTL;
+        let templates = entry.templates.clone();
+        self.entries.push_back(entry);
+        Some((templates, stale))
+    }
+
+    fn put(&mut self, dir: PathBuf, generation: u32, at: std::time::Instant, templates: Rc<Vec<ShellItem>>) {
+        self.entries.retain(|e| e.dir != dir && e.generation == generation);
+        self.entries.push_back(NewCacheEntry { dir, generation, at, templates });
+        while self.entries.len() > NEW_CACHE_LIMIT {
+            self.entries.pop_front();
+        }
+    }
+
+    fn forget(&mut self, dir: &std::path::Path) {
+        self.entries.retain(|e| e.dir != dir);
+    }
+
+    fn begin(&mut self, dir: &std::path::Path, generation: u32, now: std::time::Instant, waiter: Option<NewWaiter>) -> NewLoadStart {
+        self.loading.retain(|_, r| r.generation == generation && now.saturating_duration_since(r.at) < NEW_REQUEST_RETRY);
+        if let Some(request) = self.loading.get_mut(dir) {
+            if waiter.is_some() {
+                request.waiter = waiter;
+            }
+            return NewLoadStart::Coalesced;
+        }
+        if self.loading.len() >= NEW_CACHE_LIMIT {
+            return NewLoadStart::Busy(waiter);
+        }
+        self.next = self.next.wrapping_add(1);
+        let token = self.next;
+        self.loading.insert(dir.to_path_buf(), NewRequest { token, generation, at: now, waiter });
+        NewLoadStart::Start(token)
+    }
+
+    fn finish(&mut self, dir: &std::path::Path, token: u64) -> Option<NewRequest> {
+        if self.loading.get(dir)?.token != token {
+            return None;
+        }
+        self.loading.remove(dir)
+    }
+}
+
+#[cfg(windows)]
+thread_local! {
+    static NEW_TEMPLATE_CACHE: std::cell::RefCell<NewTemplateCache> = std::cell::RefCell::new(NewTemplateCache::default());
+}
+
+#[cfg(windows)]
+fn new_children(shell: &[ShellItem]) -> Option<&[ShellItem]> {
+    // The same identification as split_shell_items: the New submenu has a NewFolder verb.
+    shell.iter().rev().find(|it| it.children.iter().any(|c| c.verb.eq_ignore_ascii_case("NewFolder")))
+        .map(|it| it.children.as_slice())
+}
+
+#[cfg(windows)]
+fn clear_session_ids(items: &mut [ShellItem]) {
+    for it in items {
+        it.id = 0;
+        clear_session_ids(&mut it.children);
+    }
+}
+
+#[cfg(windows)]
+impl FolderView {
+    /// Triggered only when the pointer enters the actual New toolbar button, never by render.
+    /// Coalesce with an opening click and avoid speculative work on remote/virtual folders.
+    pub(crate) fn prewarm_bar_new(&mut self, cx: &mut Context<Self>) {
+        if fluent_menu::is_open(cx) || !matches!(self.location(), Location::Path(_)) || self.location().cloud_address().is_some() {
+            return;
+        }
+        let Some(dir) = self.current_dir() else { return };
+        if rf_win::ftp::is_remote(&dir) || rf_win::network::server_root(&dir).is_some() || crate::archive_view::split(&dir).is_some() {
+            return;
+        }
+        let generation = crate::image_cache::association_generation();
+        let cached = NEW_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().get(&dir, generation, std::time::Instant::now()));
+        if cached.is_none_or(|(_, stale)| stale) {
+            request_toolbar_new(dir, None, cx);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn show_toolbar_new(me: &Me, dir: PathBuf, pos: Point<Pixels>, original_icons: bool, window: &mut Window, cx: &mut App) {
+    let generation = crate::image_cache::association_generation();
+    let cached = NEW_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().get(&dir, generation, std::time::Instant::now()));
+    let cold = cached.is_none();
+    let refresh = cached.as_ref().is_none_or(|(_, stale)| *stale);
+    let items = if let Some((templates, _)) = &cached {
+        toolbar_new_rows(me, &dir, templates, cx).0
+    } else {
+        let mut items = own_new_items(me);
+        // Held back before presentation. Only a timeout shows this single, fixed fallback
+        // row: the actual template list will still be reachable once the Shell answers.
+        items.push(Item::Sub {
+            hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis),
+            items: Sub::Pending { key: "toolbar-new", fallback: None }, click: None,
+        });
+        items
+    };
+    let menu = Menu { quick: Vec::new(), items };
+    let view = if original_icons {
+        fluent_menu::show_context_original_icons_holding(menu, pos, cold.then_some("toolbar-new"), window, cx)
+    } else if cold {
+        fluent_menu::show_context_holding(menu, pos, "toolbar-new", window, cx)
+    } else {
+        fluent_menu::show_context(menu, pos, window, cx)
+    };
+    // A warm popup is complete and stays that way even while a stale entry refreshes.
+    if refresh {
+        let waiter = cold.then(|| (me.clone(), view.downgrade()));
+        request_toolbar_new(dir, waiter, cx);
+    }
+}
+
+#[cfg(windows)]
+fn finish_toolbar_waiter(waiter: NewWaiter, dir: &std::path::Path, templates: Option<&[ShellItem]>, cx: &mut App) {
+    let (me, weak) = waiter;
+    let Some(view) = weak.upgrade().filter(|m| fluent_menu::is_showing(m, cx)) else { return };
+    // A navigation while the menu was hidden must not put another folder's rows on screen.
+    if !me.upgrade().is_some_and(|v| v.read(cx).current_dir().as_deref() == Some(dir)) {
+        fluent_menu::cancel_preparing(&view, cx);
+        return;
+    }
+    let (full, extras) = match templates {
+        Some(templates) => {
+            let (full, extras) = toolbar_new_rows(&me, dir, templates, cx);
+            (full, Some(extras))
+        }
+        None => (own_new_items(&me), None),
+    };
+    view.update(cx, |m, cx| m.finish_toolbar_new(full, extras, cx));
+}
+
+#[cfg(windows)]
+fn request_toolbar_new(dir: PathBuf, waiter: Option<NewWaiter>, cx: &mut App) {
+    let generation = crate::image_cache::association_generation();
+    let now = std::time::Instant::now();
+    let start = NEW_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().begin(&dir, generation, now, waiter));
+    let token = match start {
+        NewLoadStart::Start(token) => token,
+        NewLoadStart::Coalesced => return,
+        NewLoadStart::Busy(waiter) => {
+            if let Some(waiter) = waiter {
+                finish_toolbar_waiter(waiter, &dir, None, cx);
+            }
+            return;
+        }
+    };
+    let (tx, rx) = oneshot::channel();
+    let target = ShellTarget::Background(dir.clone());
+    rf_win::sta::run_menu(move |owner| {
+        let result = rf_win::ctxmenu::build(owner, &target, false).map(|(session, shell)| {
+            let mut templates = new_children(&shell).map_or_else(Vec::new, |rows| rows.to_vec());
+            // Cache no live session or id: invocation consumes it and newer context menus can evict it.
+            rf_win::ctxmenu::release(session);
+            clear_session_ids(&mut templates);
+            templates
+        }).map_err(|e| format!("{e:#}"));
+        let _ = tx.send(result);
+    });
+    cx.spawn(async move |cx| {
+        let result = rx.await.unwrap_or_else(|_| Err("cancelled".into()));
+        if let Err(e) = &result {
+            log::warn!("toolbar New templates: {e}");
+        }
+        let templates = result.ok().map(Rc::new);
+        let _ = cx.update(|cx| {
+            let current_generation = crate::image_cache::association_generation();
+            let Some(request) = NEW_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().finish(&dir, token)) else { return };
+            let valid = request.generation == current_generation;
+            if valid {
+                NEW_TEMPLATE_CACHE.with(|cache| {
+                    let mut cache = cache.borrow_mut();
+                    if let Some(templates) = &templates {
+                        cache.put(dir.clone(), current_generation, std::time::Instant::now(), templates.clone());
+                    } else {
+                        // A failed refresh cannot certify the old metadata indefinitely.
+                        cache.forget(&dir);
+                    }
+                });
+            }
+            if let Some(waiter) = request.waiter {
+                let templates = if valid { templates.as_deref().map(Vec::as_slice) } else { None };
+                finish_toolbar_waiter(waiter, &dir, templates, cx);
+            }
+        });
+    }).detach();
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewTemplateKey {
+    verb: String,
+    label: String,
+}
+
+#[cfg(windows)]
+impl From<&ShellItem> for NewTemplateKey {
+    fn from(item: &ShellItem) -> Self {
+        Self { verb: item.verb.clone(), label: item.label.clone() }
+    }
+}
+
+#[cfg(windows)]
+fn fresh_new_id(items: &[ShellItem], path: &[NewTemplateKey]) -> Option<u32> {
+    let (key, rest) = path.split_first()?;
+    let mut matches = items.iter().filter(|it| !it.separator && it.label == key.label && it.verb.eq_ignore_ascii_case(&key.verb));
+    let item = matches.next()?;
+    // Refuse to guess when a handler was removed, changed, disabled or has duplicate names.
+    if matches.next().is_some() || !item.enabled {
+        return None;
+    }
+    if rest.is_empty() {
+        (item.id != 0 && item.children.is_empty() && item.deferred.is_none()).then_some(item.id)
+    } else {
+        fresh_new_id(&item.children, rest)
+    }
+}
+
+#[cfg(windows)]
+fn toolbar_template_items(me: &Me, dir: &std::path::Path, items: &[ShellItem], path: &[NewTemplateKey], cx: &mut App) -> Vec<Item> {
+    items.iter().map(|it| {
+        if it.separator { return Item::Separator; }
+        let icon = it.icon.as_ref().map(|i| fluent_menu::shell_menu_icon(i, cx)).unwrap_or(MenuIcon::None);
+        let mut key = path.to_vec();
+        key.push(NewTemplateKey::from(it));
+        if !it.children.is_empty() {
+            let rows = toolbar_template_items(me, dir, &tidy(it.children.clone()), &key, cx);
+            return Item::Sub { hint: None, mnemonic: it.mnemonic, label: it.label.clone().into(), icon, items: Sub::Items(Rc::new(rows)), click: None };
+        }
+        let (me, dir) = (me.clone(), dir.to_path_buf());
+        let mut row = Item::action(it.label.clone(), icon, move |_, cx| invoke_toolbar_template(&me, dir.clone(), key.clone(), cx))
+            .enabled(it.enabled && it.deferred.is_none()).checked(it.checked).mnemonic(it.mnemonic);
+        if let Some(hint) = &it.hint {
+            row = row.hint(hint.clone());
+        }
+        row
+    }).collect()
+}
+
+#[cfg(windows)]
+fn toolbar_new_rows(me: &Me, dir: &std::path::Path, templates: &[ShellItem], cx: &mut App) -> (Vec<Item>, Vec<Item>) {
+    if templates.is_empty() {
+        return (own_new_items(me), Vec::new());
+    }
+    // Same Folder, Shortcut, Text, alphabetical template order as the ordinary New submenu.
+    let mut rest: Vec<ShellItem> = templates.iter().filter(|c| !c.separator && !c.verb.eq_ignore_ascii_case("NewFolder") && !c.verb.eq_ignore_ascii_case(".txt")).cloned().collect();
+    let link = rest.iter().position(|c| c.verb.eq_ignore_ascii_case("NewLink")).map(|i| rest.remove(i));
+    let mut full = vec![own_new_folder(me), own_new_many(me)];
+    let mut extras = Vec::new();
+    if let Some(link) = link {
+        let rows = toolbar_template_items(me, dir, std::slice::from_ref(&link), &[], cx);
+        extras.extend(rows.iter().cloned());
+        full.extend(rows);
+    }
+    full.push(Item::Separator);
+    let labels: Vec<&str> = rest.iter().map(|c| c.label.as_str()).collect();
+    let order = new_menu_order(&labels, t!("Metin belgesi"));
+    let mut rows: Vec<Option<Item>> = toolbar_template_items(me, dir, &rest, &[], cx).into_iter().map(Some).collect();
+    for o in order {
+        match o {
+            Some(i) => if let Some(row) = rows.get_mut(i).and_then(Option::take) {
+                extras.push(row.clone());
+                full.push(row);
+            },
+            None => full.push(own_new_text(me)),
+        }
+    }
+    (full, extras)
+}
+
+#[cfg(windows)]
+fn invoke_toolbar_template(me: &Me, dir: PathBuf, path: Vec<NewTemplateKey>, cx: &mut App) {
+    // Even a recently cached descriptor is not a live command. Rebuild against the concrete
+    // original folder and validate the chosen template before using the fresh session's id.
+    if !me.upgrade().is_some_and(|v| v.read(cx).current_dir().as_deref() == Some(dir.as_path())) {
+        return;
+    }
+    let (tx, rx) = oneshot::channel();
+    let target = ShellTarget::Background(dir.clone());
+    let worker_dir = dir.clone();
+    let screen = cursor();
+    rf_win::sta::run_menu(move |owner| {
+        let result = rf_win::ctxmenu::build(owner, &target, false).and_then(|(session, shell)| {
+            match new_children(&shell).and_then(|rows| fresh_new_id(rows, &path)) {
+                Some(id) => rf_win::ctxmenu::invoke(owner, session, id, screen),
+                None => {
+                    rf_win::ctxmenu::release(session);
+                    Err(anyhow::anyhow!("New template changed or is unavailable; reopen the menu"))
+                }
+            }
+        }).map_err(|e| format!("{e:#}"));
+        let touched = matches!(&result, Ok(MenuOutcome::Invoked(_))).then(|| crate::status_center::within(&[worker_dir]));
+        let _ = tx.send((result, touched));
+    });
+    let me = me.clone();
+    cx.spawn(async move |cx| {
+        let (result, touched) = rx.await.unwrap_or_else(|_| (Err("cancelled".into()), None));
+        if let Some(t) = &touched {
+            cx.update(|cx| crate::workspace::reread_touched(t, cx));
+        }
+        if result.is_err() {
+            cx.update(|_| NEW_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().forget(&dir)));
+        }
+        let _ = me.update(cx, |v, cx| match result {
+            Ok(MenuOutcome::Rename) => {
+                v.request_rename();
+                cx.notify();
+            }
+            Ok(MenuOutcome::OpenLocation(target)) => v.show_location(&target, cx),
+            Err(e) => v.show_error(format!("{}: {e}", t!("Seçenekler yüklenemedi")), cx),
+            _ => {}
+        });
+    }).detach();
+}
+
+#[cfg(all(test, windows))]
+mod toolbar_new_cache_tests {
+    use super::*;
+
+    fn shell_row(label: &str, verb: &str, id: u32) -> ShellItem {
+        ShellItem {
+            id, label: label.into(), hint: None, mnemonic: None, verb: verb.into(),
+            icon: None, enabled: true, checked: false, separator: false, children: Vec::new(), deferred: None,
+        }
+    }
+
+    #[test]
+    fn cache_keeps_exact_folder_and_generation_and_bounds_lru() {
+        let mut cache = NewTemplateCache::default();
+        let now = std::time::Instant::now();
+        let first = PathBuf::from(r"C:\one");
+        let second = PathBuf::from(r"C:\two");
+        cache.put(first.clone(), 3, now, Rc::new(vec![shell_row("Document", ".doc", 0)]));
+        assert!(cache.get(&second, 3, now).is_none());
+        assert!(!cache.get(&first, 3, now).unwrap().1);
+        assert!(cache.get(&first, 3, now + NEW_CACHE_TTL).unwrap().1);
+        assert!(cache.get(&first, 4, now).is_none(), "association change invalidates the old display data");
+        for i in 0..NEW_CACHE_LIMIT + 1 {
+            cache.put(PathBuf::from(format!(r"C:\folder{i}")), 4, now, Rc::new(Vec::new()));
+        }
+        assert_eq!(cache.entries.len(), NEW_CACHE_LIMIT);
+        assert!(cache.get(std::path::Path::new(r"C:\folder0"), 4, now).is_none());
+    }
+
+    #[test]
+    fn requests_coalesce_and_stale_completion_cannot_replace_new_generation() {
+        let mut cache = NewTemplateCache::default();
+        let now = std::time::Instant::now();
+        let dir = PathBuf::from(r"C:\one");
+        let NewLoadStart::Start(old) = cache.begin(&dir, 1, now, None) else { panic!("first request") };
+        assert!(matches!(cache.begin(&dir, 1, now, None), NewLoadStart::Coalesced));
+        let NewLoadStart::Start(new) = cache.begin(&dir, 2, now, None) else { panic!("new association generation") };
+        assert_ne!(old, new);
+        assert!(cache.finish(&dir, old).is_none());
+        assert_eq!(cache.finish(&dir, new).unwrap().generation, 2);
+    }
+
+    #[test]
+    fn fresh_resolution_never_reuses_old_id_or_guesses_ambiguous_template() {
+        let mut old = shell_row("Word document", ".docx", 17);
+        let key = NewTemplateKey::from(&old);
+        clear_session_ids(std::slice::from_mut(&mut old));
+        assert_eq!(old.id, 0);
+        assert_eq!(fresh_new_id(std::slice::from_ref(&old), std::slice::from_ref(&key)), None);
+        let fresh = shell_row("Word document", ".docx", 42);
+        assert_eq!(fresh_new_id(std::slice::from_ref(&fresh), std::slice::from_ref(&key)), Some(42));
+        assert_eq!(fresh_new_id(&[fresh.clone(), fresh.clone()], std::slice::from_ref(&key)), None);
+        let mut disabled = fresh.clone();
+        disabled.enabled = false;
+        assert_eq!(fresh_new_id(&[disabled], std::slice::from_ref(&key)), None);
+        assert_eq!(fresh_new_id(&[shell_row("Word document", ".other", 42)], std::slice::from_ref(&key)), None);
+        let mut nested = shell_row("Templates", "", 0);
+        nested.children.push(fresh);
+        let nested_key = NewTemplateKey::from(&nested);
+        assert_eq!(fresh_new_id(&[nested], &[nested_key, key]), Some(42));
     }
 }
 

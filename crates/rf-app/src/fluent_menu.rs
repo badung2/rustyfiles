@@ -358,6 +358,7 @@ pub struct MenuView {
     hl: Option<(usize, usize)>,
     first_shell: Option<futures::channel::oneshot::Sender<()>>,
     inline_root_layout: InlineRootLayout,
+    inline_root_key: &'static str,
     pending: std::collections::HashMap<&'static str, Pending>,
     /// When each pending submenu was first opened while still loading (for [`PENDING_WAIT`]).
     pending_since: std::collections::HashMap<&'static str, Instant>,
@@ -529,8 +530,11 @@ fn show_ex(
     let menu = if cx.global::<crate::settings::Settings>().menu.quick_as_rows { quick_into_rows(menu) } else { menu };
     // A held "more" row is inlined on the file list, drive cards and folder tree.
     // Keep the upstream short wait for explicitly requested submenus and other popups.
-    let stable_inline = cfg!(windows) && hold == Some("more") && !cx.global::<crate::settings::Settings>().menu.shell_submenu;
+    // The New toolbar dropdown also needs its real template rows before its first frame.
+    let toolbar_new = hold == Some("toolbar-new");
+    let stable_inline = cfg!(windows) && (toolbar_new || (hold == Some("more") && !cx.global::<crate::settings::Settings>().menu.shell_submenu));
     let inline_root_layout = InlineRootLayout::new(stable_inline);
+    let inline_root_key = if toolbar_new { "toolbar-new" } else { "more" };
     let view = cx.new(|cx| MenuView {
         back_on_left: false,
         quick: menu.quick,
@@ -542,6 +546,7 @@ fn show_ex(
         hl: None,
         first_shell: None,
         inline_root_layout,
+        inline_root_key,
         pending: Default::default(),
         pending_since: Default::default(),
         held: Default::default(),
@@ -566,7 +571,7 @@ fn show_ex(
         view.update(cx, |m, _| m.root = Rc::new(expand_sides((*m.root).clone())));
     }
 
-    let waiting = has_shell_row(&view.read(cx).root) || view.read(cx).held.contains_key("more");
+    let waiting = has_shell_row(&view.read(cx).root) || view.read(cx).held.contains_key(inline_root_key);
     let state = HostState { main, view: view.clone(), restore, waiting, popup: false, passive, wins: Default::default(), on_dismiss: Default::default() };
     if waiting {
         // A worker's answer can already be in hand while the menu still has only our rows. Creating the window now would
@@ -728,6 +733,15 @@ pub fn is_open(cx: &App) -> bool {
 /// Whether `view` is the menu that is open now (a menu that was replaced or closed is not).
 pub fn is_showing(view: &Entity<MenuView>, cx: &App) -> bool {
     host(cx).is_some_and(|h| h.view == *view)
+}
+
+/// Cancel this exact still-hidden request when its folder was replaced while loading.
+#[cfg(windows)]
+pub(crate) fn cancel_preparing(view: &Entity<MenuView>, cx: &mut App) {
+    if let Some(state) = host(cx).filter(|h| h.waiting && h.view == *view) {
+        cx.set_global(Host(None));
+        tell_dismissed(&state.on_dismiss, cx);
+    }
 }
 
 /// Whether an open menu belongs to `window`.
@@ -1524,11 +1538,28 @@ impl MenuView {
     /// put its original pending row back before the window is made. That opening
     /// can still reach the late commands from the submenu without moving any root row.
     fn freeze_inline_root(&mut self) {
-        if self.inline_root_layout.present(self.pending.contains_key("more")) {
-            if let Some(item) = self.held.remove("more") {
+        let key = self.inline_root_key;
+        let resolved = self.pending.contains_key(key) || !self.held.contains_key(key);
+        if self.inline_root_layout.present(resolved) {
+            if let Some(item) = self.held.remove(key) {
                 self.root = Rc::new(insert_held_row(&self.root, item, self.keep_last_after_more));
                 self.root_gen += 1;
             }
+        }
+    }
+
+    /// Complete a cold New dropdown before its first frame. If the deadline has already
+    /// presented it, only fill the fixed fallback submenu: never resize the visible root.
+    pub(crate) fn finish_toolbar_new(&mut self, full: Vec<Item>, extras: Option<Vec<Item>>, cx: &mut Context<Self>) {
+        if self.inline_root_layout.can_resize() {
+            self.held.remove("toolbar-new");
+            self.set_root(full, cx);
+            if let Some(ready) = self.first_shell.take() {
+                let _ = ready.send(());
+            }
+        } else {
+            let pending = extras.map_or(Pending::Failed, |items| Pending::Ready(Rc::new(items)));
+            self.set_pending("toolbar-new", pending, cx);
         }
     }
 
