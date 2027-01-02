@@ -1,0 +1,105 @@
+name: BD Explorer 1.3.12 corrected native stock test-only verification
+# Production artifact remains from run 53328820787: only native stock test assertions changed.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - bd-setup-win-x64-20270101
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: bd-rf-1312-testonly-candidate
+  cancel-in-progress: false
+env:
+  BD_SOURCE_COMMIT: 'd627d0c62f3a8faa56c8eb3062c8019ca1d9f597'
+  BD_SOURCE_TREE: 'e0f54cef7959df09d0ed9af6e4795fc97f924fe5'
+  BD_ARTIFACT_SOURCE: 'bb59fae13e972be5886e299f41d4235c340b42ca'
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  BD_VERSION: '1.3.12'
+  BD_EXPLORER_EMBEDDED_ARGUS_SHA256: 'acfcf571e1da961195899e1816795ba0d4982ff597c4c70c19d18fb6de042ad3'
+jobs:
+  tests:
+    runs-on: windows-2025
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact 1.3.12 product source and CI-only overlay
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $commit=git rev-parse 'HEAD^1'
+          $tree=git rev-parse 'HEAD^1^{tree}'
+          if ($LASTEXITCODE -or $commit -cne $env:BD_SOURCE_COMMIT -or $tree -cne $env:BD_SOURCE_TREE) { throw 'Unexpected integrated product identity' }
+          $changes=@(git diff --name-only 'HEAD^1' HEAD)
+          $allowed=@('.github/workflows/bd-setup-x64.yml','scripts/ci/bd-rf-ui-smoke.ps1','scripts/ci/bd-rf-1311-smoke.ps1','scripts/ci/bd-rf-sort-smoke.ps1','scripts/ci/bd-rf-reopen-smoke.ps1','scripts/ci/bd-rf-properties-smoke.ps1','scripts/ci/bd-rf-overwrite-smoke.ps1','scripts/ci/bd-rf-public-updater-smoke.ps1','scripts/ci/bd-rf-menu-layout-smoke.ps1','scripts/ci/bd-rf-menu-delay-fixture.cpp')
+          if (@($changes|Where-Object {$_ -notin $allowed}).Count) { throw "Unexpected CI overlay: $changes" }
+          $artifactSource=git rev-parse 'HEAD^1^1'
+          if($LASTEXITCODE -or $artifactSource -cne $env:BD_ARTIFACT_SOURCE){throw 'Compiled artifact source is not the direct parent of this test-only revision'}
+          $changed=@(git diff --name-only 'HEAD^1^1' 'HEAD^1')
+          if($changed.Count-ne1 -or $changed[0] -cne 'crates/rf-win/src/thumbs.rs'){throw 'Test-only revision changed unexpected files'}
+          $before=@(git show 'HEAD^1^1:crates/rf-win/src/thumbs.rs')
+          $after=@(git show 'HEAD^1:crates/rf-win/src/thumbs.rs')
+          $startBefore=($before|Select-String '^#\[cfg\(test\)\]$'|Select-Object -First 1).LineNumber
+          $startAfter=($after|Select-String '^#\[cfg\(test\)\]$'|Select-Object -First 1).LineNumber
+          if(!$startBefore -or $startBefore-ne$startAfter -or (($before[0..($startBefore-2)] -join "`n") -cne ($after[0..($startAfter-2)] -join "`n"))){throw 'Production code changed'}
+          Write-Host 'Exact same production source as retained artifact; only test module updated to match measured native OS.'
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --no-self-update
+          rustup default 1.101.0
+          rustc -Vv
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: bd-setup-test-x64
+          cache-on-failure: true
+          cache-bin: false
+      - name: Workspace tests (4 jobs)
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $oom = '(?i)rustc-LLVM ERROR: out of memory|LLVM ERROR: out of memory|memory allocation of \d+ bytes failed|fatal error LNK1102|fatal error C1060|os error 1455|ERROR_COMMITMENT_LIMIT|STATUS_COMMITMENT_LIMIT|STATUS_NO_MEMORY|the paging file is too small|not enough memory resources|not enough memory to complete this operation|0xc0000017|0xc000012d'
+          foreach ($jobs in @(4, 3, 2)) {
+            $env:CARGO_BUILD_JOBS = "$jobs"
+            $log = Join-Path $env:RUNNER_TEMP "bd-test-$jobs.log"
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            cargo test --workspace --locked --no-fail-fast 2>&1 | Tee-Object -FilePath $log | ForEach-Object { Write-Host $_ }
+            $code = $LASTEXITCODE
+            $timer.Stop()
+            $rows = @(Select-String -Path $log -Pattern '^test result: .*?(\d+) passed; (\d+) failed; (\d+) ignored;' | ForEach-Object { $_.Matches[0] })
+            $passed, $failed, $ignored = 0, 0, 0
+            foreach ($row in $rows) { $passed += [int]$row.Groups[1].Value; $failed += [int]$row.Groups[2].Value; $ignored += [int]$row.Groups[3].Value }
+            $summary = "Cargo workspace: jobs=$jobs exit=$code elapsed=$([math]::Round($timer.Elapsed.TotalSeconds,3))s passed=$passed failed=$failed ignored=$ignored"
+            Write-Host $summary
+            Add-Content $env:GITHUB_STEP_SUMMARY $summary
+            if ($code -eq 0) { break }
+            if (!(Select-String -Path $log -Pattern $oom -Quiet) -or (Select-String -Path $log -Pattern '^\s*error\[E\d{4}\]' -Quiet)) { break }
+          }
+          exit $code
+      - name: Actual hidden tray lifecycle using the existing test executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $log=@(Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Filter 'bd-test-*.log' -File|Sort-Object LastWriteTime -Descending|Select-Object -First 1)
+          if($log.Count-ne1){throw 'Missing completed workspace test log'}
+          $row=Select-String -LiteralPath $log[0].FullName -Pattern 'Running unittests src[\\/]+lib\.rs \((?<harness>[^)]*rf_win-[0-9a-f]+\.exe)\)'|Select-Object -Last 1
+          if(!$row){throw 'Cannot identify rf-win test harness'}
+          $harness=$row.Matches[0].Groups['harness'].Value
+          if(!(Test-Path -LiteralPath $harness -PathType Leaf)){throw 'Missing actual compiled rf-win test harness'}
+          & $harness --ignored --exact 'tray::tests::live_leaving_takes_the_icon_away' --nocapture
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Retain test logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bd-cargo-test-logs
+          path: ${{ runner.temp }}/bd-test-*.log
+          if-no-files-found: ignore
+          retention-days: 3
+
