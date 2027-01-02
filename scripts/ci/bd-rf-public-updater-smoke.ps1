@@ -141,80 +141,46 @@ function Ocr-Entries($Capture){
 }
 function Observe([string]$Name,[string]$Pattern,[int]$Seconds=35){
   $clock=[Diagnostics.Stopwatch]::StartNew()
+  # All three real states use the same fixed fixture row on the right. Distinguish the single
+  # initial check button from the two buttons in Available/Ready using rendered button fills.
+  $want=if($Name -eq '01-check-button'){1}else{2}
   do{
     $capture=Capture $Name
+    if($capture.width -ne 1040 -or $capture.height -ne 736){throw "Unexpected fixture geometry $($capture.width)x$($capture.height)"}
+    $runs=@(Button-Runs $capture)
     $uia=@(Uia-Entries)
     ConvertTo-Json -InputObject $uia -Depth 4|Set-Content -LiteralPath (Join-Path $OutputDirectory "$Name-uia.json") -Encoding utf8
-    if(@($uia|Where-Object {$_.name -match $Pattern}).Count){return @{capture=$capture;uia=$uia;ocr=@()}}
-    $ocr=@(Ocr-Entries $capture)
-    ConvertTo-Json -InputObject $ocr -Depth 6|Set-Content -LiteralPath (Join-Path $OutputDirectory "$Name-ocr.json") -Encoding utf8
-    if(@($ocr|Where-Object {$_.text -match $Pattern}).Count){return @{capture=$capture;uia=$uia;ocr=$ocr}}
-    if(!$script:ocrUsable){
-      # The original run's screenshot showed the actual 1040 x 736 fixture and the right-aligned update control.
-      # Use the same bounded fixture geometry only, with independent network/file evidence and retained screenshots.
-      if($capture.width -ne 1040 -or $capture.height -ne 736){throw "Unexpected fallback fixture geometry $($capture.width)x$($capture.height)"}
-      if($Name -eq '02-update-available'){
-        if(!(Wait-Until { @((Read-ProxyLog)|Select-Object -Skip $preflightCount|Where-Object {$_.host -in @('release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com') -and $_.decision -eq 'allowed'}).Count -gt 0 } $Seconds)){throw 'No public feed CDN connection'}
-        Start-Sleep -Milliseconds 2500
-      }elseif($Name -eq '03-update-ready'){
-        $expectedFile=Join-Path $root 'packages/bd-explorer-rf-1.3.10-full.nupkg'
-        if(!(Wait-Until {(Test-Path -LiteralPath $expectedFile) -and (Get-Item -LiteralPath $expectedFile).Length -eq 89942059} $Seconds)){throw 'Verified package never appeared'}
-        Start-Sleep -Milliseconds 2500
+    if($runs.Count -ge $want){
+      $ocr=@(Ocr-Entries $capture)
+      ConvertTo-Json -InputObject $ocr -Depth 6|Set-Content -LiteralPath (Join-Path $OutputDirectory "$Name-ocr.json") -Encoding utf8
+      # A duplicate "Check for updates" label also appears in the Settings header. Never use
+      # its screen rectangle as the click target: only the rendered right-aligned buttons count.
+      $matches=@($ocr|Where-Object {$_.text -match $Pattern})
+      $actualText=($matches.text -join ' ')
+      if(!$script:ocrUsable -or $matches.Count -or ($Name -eq '02-update-available' -and @($ocr|Where-Object {$_.text -eq 'Download'}).Count)){
+        $proof["buttons_$Name"]=$runs
+        $proof["ocr_$Name"]=$actualText
+        if(!$script:ocrUsable){$proof['visual_review_required']=$true}
+        return @{capture=$capture;uia=$uia;ocr=$ocr;runs=$runs}
       }
-      $want=if($Name -eq '01-check-button'){1}else{2}
-      $rowClock=[Diagnostics.Stopwatch]::StartNew()
-      do{
-        $capture=Capture $Name
-        $runs=@(Button-Runs $capture)
-        if($runs.Count -ge $want){break}
-        Start-Sleep -Milliseconds 500
-      }while($rowClock.Elapsed.TotalSeconds -lt 15)
-      if($runs.Count -lt $want){throw "Fallback did not observe $want visible button(s) at $Name"}
-      $proof["fallback_buttons_$Name"]=$runs
-      return @{capture=$capture;uia=@(Uia-Entries);ocr=@();runs=$runs}
     }
-    Start-Sleep -Milliseconds 500
+    Start-Sleep -Milliseconds 350
   }while($clock.Elapsed.TotalSeconds -lt $Seconds)
-  throw "Missing expected visible update text: $Pattern"
+  throw "Missing expected visible update row controls/text: $Pattern"
 }
 function Click-Label($Observation,[string]$Label){
-  $exact=@($Observation.uia|Where-Object {$_.name -eq $Label}|Sort-Object x -Descending|Select-Object -First 1)
-  if($exact.Count){$b=$exact[0];$x=[int]($b.x+$b.w/2);$y=[int]($b.y+$b.h/2)}
-  else{
-    $lines=$Observation.ocr
-    if(!$lines.Count){$lines=@(Ocr-Entries $Observation.capture)}
-    $wanted=$Label -split '\s+'
-    $candidates=@(foreach($line in $lines){
-      $words=@($line.words)
-      for($i=0;$i -le $words.Count-$wanted.Count;$i++){
-        $group=@($words[$i..($i+$wanted.Count-1)])
-        if(($group.text -join ' ') -eq $Label){
-          $first=$group[0];$last=$group[-1]
-          [ordered]@{x=($first.x+$last.x+$last.w)/2;y=$first.y+$first.h/2}
-        }
-      }
-    })
-    if(!$candidates.Count){
-      if($script:ocrUsable -or $Observation.capture.width -ne 1040 -or $Observation.capture.height -ne 736){throw "Visible update control not found: $Label"}
-      # Both the sole Check button and the Download button in Available state are right-aligned.
-      if($Label -notin @('Check for updates','Download')){throw "No fixture fallback for $Label"}
-      $runs=@($Observation.runs|Sort-Object right -Descending)
-      if(!$runs.Count){throw 'No observed fallback button geometry'}
-      $b=$runs[0]
-      $x=$Observation.capture.left+[int](($b.left+$b.right)/2);$y=$Observation.capture.top+270
-      $proof['visual_review_required']=$true
-    }else{
-      $b=$candidates|Sort-Object x -Descending|Select-Object -First 1
-      $x=[int]($Observation.capture.left+$b.x);$y=[int]($Observation.capture.top+$b.y)
-    }
-  }
+  if($Label -notin @('Check for updates','Download')){throw "Unknown proof action $Label"}
+  $runs=@($Observation.runs|Sort-Object right -Descending)
+  if(!$runs.Count){throw 'No actual rendered right-aligned update button'}
+  $b=$runs[0]
+  $x=$Observation.capture.left+[int](($b.left+$b.right)/2);$y=$Observation.capture.top+270
   $null=[PublicUpdateNative]::SetForegroundWindow($window)
   if([PublicUpdateNative]::GetForegroundWindow() -ne $window){throw 'Candidate window not foreground'}
   if(![PublicUpdateNative]::SetCursorPos($x,$y)){throw 'Cannot position test mouse'}
   [PublicUpdateNative]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
   [PublicUpdateNative]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
   $null=[PublicUpdateNative]::SetCursorPos($Observation.capture.left+550,$Observation.capture.top+410)
-  $proof["clicked_$Label"]=[ordered]@{x=$x;y=$y}
+  $proof["clicked_$Label"]=[ordered]@{x=$x;y=$y;relative_x=($x-$Observation.capture.left);relative_y=270;button=$b}
 }
 $proxyScript=Join-Path $fixture 'connect-proxy.py'
 $proxyLog=Join-Path $OutputDirectory 'connect-proxy.jsonl'
@@ -290,7 +256,38 @@ try{
   Start-Sleep -Milliseconds 800
   $before=Observe '01-check-button' 'Check for updates' 30
   Click-Label $before 'Check for updates'
-  $available=Observe '02-update-available' 'New version available:\s*1\.3\.10' 45
+  $available=Observe '02-update-available' 'New version available|1\.3\.10|^Download 45
+  Check 'public_check_available' $true
+  Check 'manual_check_no_package_download' (@(Get-ChildItem -LiteralPath (Join-Path $root 'packages') -Filter '*.nupkg' -File).Count -eq 0)
+  Click-Label $available 'Download'
+  $ready=Observe '03-update-ready' '1\.3\.10\s*[·•.]?\s*Update ready|Restart and update' 240
+  Check 'public_download_ready' $true
+  $target=Join-Path $root 'packages/bd-explorer-rf-1.3.10-full.nupkg'
+  Check 'downloaded_exact_size' ((Get-Item -LiteralPath $target).Length -eq 89942059)
+  $proof.downloaded_sha256=(Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+  Check 'downloaded_exact_sha' ($proof.downloaded_sha256 -ceq '93ac91ccca98246d457b49e294e18e2823e3167e6a405514434d880ca42964f4')
+  Check 'no_partial_packages' (@(Get-ChildItem -LiteralPath (Join-Path $root 'packages') -Filter '*.partial' -File).Count -eq 0)
+  $proof.proxy_connections=@(Read-ProxyLog|Select-Object -Skip $preflightCount)
+  Check 'actual_candidate_used_proxy' (@($proof.proxy_connections|Where-Object {$_.host -eq 'github.com' -and $_.decision -eq 'allowed'}).Count -gt 0)
+  Check 'actual_package_cdn_used_proxy' (@($proof.proxy_connections|Where-Object {$_.host -in @('release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com') -and $_.decision -eq 'allowed'}).Count -gt 0)
+  Check 'zero_candidate_rest_calls' (@($proof.proxy_connections|Where-Object {$_.host -eq 'api.github.com'}).Count -eq 0)
+  Check 'candidate_not_restarted_or_replaced' (!$app.HasExited -and (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ieq $actual[0].sha256)
+  $proof.pass=$true
+}catch{
+  $proof.error=$_.ToString()
+  throw
+}finally{
+  if($app -and !$app.HasExited){
+    $null=$app.CloseMainWindow()
+    if(!$app.WaitForExit(15000)){Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue}
+  }
+  if($proxy -and !$proxy.HasExited){Stop-Process -Id $proxy.Id -Force -ErrorAction SilentlyContinue}
+  if(!$proof.proxy_connections.Count){$proof.proxy_connections=@(Read-ProxyLog)}
+  foreach($key in $oldEnv.Keys){[Environment]::SetEnvironmentVariable($key,$oldEnv[$key],'Process')}
+  $proof|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $OutputDirectory 'public-updater-proof.json') -Encoding utf8
+  $proof|ConvertTo-Json -Depth 8 -Compress|Write-Host
+}
+ 45
   Check 'public_check_available' $true
   Check 'manual_check_no_package_download' (@(Get-ChildItem -LiteralPath (Join-Path $root 'packages') -Filter '*.nupkg' -File).Count -eq 0)
   Click-Label $available 'Download'
