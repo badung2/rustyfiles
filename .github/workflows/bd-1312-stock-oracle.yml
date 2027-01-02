@@ -1,0 +1,87 @@
+name: BD candidate Windows stock folder oracle
+on:
+  push:
+    branches:
+      - bd-1312-ui-proof-20270103
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Read native Windows stock icon IDs directly, including their exact BGRA and images
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class StockFolderOracle {
+            [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+            public struct INFO {
+              public uint cbSize; public IntPtr hIcon; public int iSysImageIndex; public int iIcon;
+              [MarshalAs(UnmanagedType.ByValTStr,SizeConst=260)] public string path;
+            }
+            [StructLayout(LayoutKind.Sequential)]
+            public struct ICONINFO { [MarshalAs(UnmanagedType.Bool)] public bool fIcon; public uint xHotspot,yHotspot; public IntPtr hbmMask,hbmColor; }
+            [StructLayout(LayoutKind.Sequential)] public struct BITMAP {public int type,width,height,widthBytes;public ushort planes,bitsPixel;public IntPtr bits;}
+            [StructLayout(LayoutKind.Sequential)] public struct BMIHEADER {
+              public uint size;public int width,height;public ushort planes,bitCount;public uint compression,sizeImage;public int xPels,yPels;public uint used,important;
+            }
+            [StructLayout(LayoutKind.Sequential)] public struct BMI {public BMIHEADER header;public uint color;}
+            [DllImport("shell32.dll",CharSet=CharSet.Unicode)] public static extern int SHGetStockIconInfo(uint id,uint flags,ref INFO info);
+            [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr icon);
+            [DllImport("user32.dll")] static extern bool GetIconInfo(IntPtr icon,out ICONINFO info);
+            [DllImport("gdi32.dll")] static extern int GetObjectW(IntPtr h,int cb,out BITMAP bm);
+            [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+            [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+            [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h,IntPtr dc);
+            [DllImport("gdi32.dll")] static extern int GetDIBits(IntPtr dc,IntPtr h,uint start,uint count,[Out] byte[] data,ref BMI bmi,uint usage);
+            static byte[] Read(IntPtr bitmap,int w,int h){
+              var bmi=new BMI();bmi.header.size=40;bmi.header.width=w;bmi.header.height=-h;bmi.header.planes=1;bmi.header.bitCount=32;
+              var data=new byte[w*h*4];IntPtr dc=GetDC(IntPtr.Zero);
+              try{if(GetDIBits(dc,bitmap,0,(uint)h,data,ref bmi,0)!=h)throw new Exception("GetDIBits failed");return data;}
+              finally{ReleaseDC(IntPtr.Zero,dc);}
+            }
+            public static byte[] Pixels(IntPtr icon,out int w,out int h) {
+              ICONINFO ii;if(!GetIconInfo(icon,out ii))throw new Exception("GetIconInfo failed");
+              try{
+                BITMAP bm;if(ii.hbmColor==IntPtr.Zero || GetObjectW(ii.hbmColor,Marshal.SizeOf(typeof(BITMAP)),out bm)==0)throw new Exception("GetObject failed");
+                w=bm.width;h=bm.height;byte[] data=Read(ii.hbmColor,w,h);
+                bool alpha=false;for(int n=3;n<data.Length;n+=4){if(data[n]!=0){alpha=true;break;}}
+                if(!alpha){byte[] mask=ii.hbmMask==IntPtr.Zero?null:Read(ii.hbmMask,w,h);for(int n=0;n<data.Length;n+=4)data[n+3]=(mask==null||mask[n]==0)?(byte)255:(byte)0;}
+                return data;
+              }finally{if(ii.hbmColor!=IntPtr.Zero)DeleteObject(ii.hbmColor);if(ii.hbmMask!=IntPtr.Zero)DeleteObject(ii.hbmMask);}
+            }
+          }
+          '@
+          $out=(New-Item -ItemType Directory -Path stock-oracle -Force).FullName
+          $rows=@()
+          foreach($flags in @(0x101,0x100)){
+            foreach($id in @(3,4)){
+              $info=[StockFolderOracle+INFO]::new()
+              $info.cbSize=[Runtime.InteropServices.Marshal]::SizeOf([type][StockFolderOracle+INFO])
+              $hr=[StockFolderOracle]::SHGetStockIconInfo([uint32]$id,[uint32]$flags,[ref]$info)
+              if($hr -ne 0 -or $info.hIcon -eq [IntPtr]::Zero){throw ('Stock API failed '+$id+' '+$flags+' '+$hr)}
+              try{
+                $width=0;$height=0
+                $pixels=[StockFolderOracle]::Pixels($info.hIcon,[ref]$width,[ref]$height)
+                $file=Join-Path $out "$flags-$id.png"
+                $bmp=[Drawing.Icon]::FromHandle($info.hIcon).ToBitmap()
+                try{$bmp.Save($file,[Drawing.Imaging.ImageFormat]::Png)}finally{$bmp.Dispose()}
+                $rows += [ordered]@{id=$id;flags=$flags;width=$width;height=$height;bgra_sha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($pixels)).ToLowerInvariant();png_sha256=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant();resource_index=$info.iIcon;visible_alpha=(@(for($n=3;$n -lt $pixels.Length;$n+=4){if($pixels[$n]){1}}).Count -gt 0)}
+              }finally{$null=[StockFolderOracle]::DestroyIcon($info.hIcon)}
+            }
+          }
+          $r=[ordered]@{os=(Get-CimInstance Win32_OperatingSystem|Select-Object Caption,Version,BuildNumber);rows=$rows;small_distinct=($rows[0].bgra_sha256 -ne $rows[1].bgra_sha256);large_distinct=($rows[2].bgra_sha256 -ne $rows[3].bgra_sha256)}
+          $r|ConvertTo-Json -Depth 6|Set-Content -LiteralPath (Join-Path $out 'stock-oracle.json') -Encoding utf8
+          $r|ConvertTo-Json -Depth 6|Write-Host
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: bd-stock-win-oracle
+          path: stock-oracle/
+          if-no-files-found: error
+          retention-days: 7
