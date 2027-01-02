@@ -139,48 +139,61 @@ function Ocr-Entries($Capture){
     return @()
   }
 }
+function Ocr-Control($Lines,[string]$Label){
+  $wanted=$Label -split '\s+'
+  @(foreach($line in $Lines){
+    $words=@($line.words)
+    for($i=0;$i -le $words.Count-$wanted.Count;$i++){
+      $group=@($words[$i..($i+$wanted.Count-1)])
+      if(($group.text -join ' ') -eq $Label){
+        $first=$group[0];$last=$group[-1]
+        $x=($first.x+$last.x+$last.w)/2;$y=$first.y+$first.h/2
+        # Restrict to the actual update card control, not the identical Settings heading or navigation.
+        if($x -ge 700 -and $x -le 990 -and $y -ge 238 -and $y -le 348){
+          [ordered]@{x=$x;y=$y;left=$first.x;right=($last.x+$last.w)}
+        }
+      }
+    }
+  })|Sort-Object x -Descending|Select-Object -First 1
+}
 function Observe([string]$Name,[string]$Pattern,[int]$Seconds=35){
   $clock=[Diagnostics.Stopwatch]::StartNew()
-  # All three real states use the same fixed fixture row on the right. Distinguish the single
-  # initial check button from the two buttons in Available/Ready using rendered button fills.
-  $want=if($Name -eq '01-check-button'){1}else{2}
+  $label=if($Name -eq '01-check-button'){'Check for updates'}elseif($Name -eq '02-update-available'){'Download'}else{'Restart and update'}
   do{
     $capture=Capture $Name
     if($capture.width -ne 1040 -or $capture.height -ne 736){throw "Unexpected fixture geometry $($capture.width)x$($capture.height)"}
-    $runs=@(Button-Runs $capture)
     $uia=@(Uia-Entries)
     ConvertTo-Json -InputObject $uia -Depth 4|Set-Content -LiteralPath (Join-Path $OutputDirectory "$Name-uia.json") -Encoding utf8
-    if($runs.Count -ge $want){
-      $ocr=@(Ocr-Entries $capture)
-      ConvertTo-Json -InputObject $ocr -Depth 6|Set-Content -LiteralPath (Join-Path $OutputDirectory "$Name-ocr.json") -Encoding utf8
-      # A duplicate "Check for updates" label also appears in the Settings header. Never use
-      # its screen rectangle as the click target: only the rendered right-aligned buttons count.
-      $matches=@($ocr|Where-Object {$_.text -match $Pattern})
-      $actualText=($matches.text -join ' ')
-      if(!$script:ocrUsable -or $matches.Count -or ($Name -eq '02-update-available' -and @($ocr|Where-Object {$_.text -eq 'Download'}).Count)){
-        $proof["buttons_$Name"]=$runs
-        $proof["ocr_$Name"]=$actualText
-        if(!$script:ocrUsable){$proof['visual_review_required']=$true}
-        return @{capture=$capture;uia=$uia;ocr=$ocr;runs=$runs}
+    $ocr=@(Ocr-Entries $capture)
+    ConvertTo-Json -InputObject $ocr -Depth 6|Set-Content -LiteralPath (Join-Path $OutputDirectory "$Name-ocr.json") -Encoding utf8
+    $control=Ocr-Control $ocr $label
+    $matches=@($ocr|Where-Object {$_.text -match $Pattern})
+    if($control){
+      $proof["ocr_$Name"]=($matches.text -join ' ')
+      $proof["control_$Name"]=$control
+      if($Name -eq '01-check-button'){
+        $runs=@(Button-Runs $capture)
+        if(!@($runs|Where-Object {$control.x -ge $_.left -and $control.x -le $_.right}).Count){throw 'Initial OCR control does not match rendered button fill'}
+        $proof['initial_button_pixels']=$runs
       }
+      return @{capture=$capture;ocr=$ocr;control=$control}
     }
     Start-Sleep -Milliseconds 350
   }while($clock.Elapsed.TotalSeconds -lt $Seconds)
-  throw "Missing expected visible update row controls/text: $Pattern"
+  throw "Missing expected visible right-side update button: $label"
 }
 function Click-Label($Observation,[string]$Label){
   if($Label -notin @('Check for updates','Download')){throw "Unknown proof action $Label"}
-  $runs=@($Observation.runs|Sort-Object right -Descending)
-  if(!$runs.Count){throw 'No actual rendered right-aligned update button'}
-  $b=$runs[0]
-  $x=$Observation.capture.left+[int](($b.left+$b.right)/2);$y=$Observation.capture.top+270
+  $b=$Observation.control
+  if(!$b -or $b.x -lt 700 -or $b.y -lt 238 -or $b.y -gt 348){throw 'No scoped actual update button label'}
+  $x=$Observation.capture.left+[int]$b.x;$y=$Observation.capture.top+[int]$b.y
   $null=[PublicUpdateNative]::SetForegroundWindow($window)
   if([PublicUpdateNative]::GetForegroundWindow() -ne $window){throw 'Candidate window not foreground'}
   if(![PublicUpdateNative]::SetCursorPos($x,$y)){throw 'Cannot position test mouse'}
   [PublicUpdateNative]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
   [PublicUpdateNative]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
   $null=[PublicUpdateNative]::SetCursorPos($Observation.capture.left+550,$Observation.capture.top+410)
-  $proof["clicked_$Label"]=[ordered]@{x=$x;y=$y;relative_x=($x-$Observation.capture.left);relative_y=270;button=$b}
+  $proof["clicked_$Label"]=[ordered]@{x=$x;y=$y;relative_x=$b.x;relative_y=$b.y;control=$b}
 }
 $proxyScript=Join-Path $fixture 'connect-proxy.py'
 $proxyLog=Join-Path $OutputDirectory 'connect-proxy.jsonl'

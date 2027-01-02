@@ -181,7 +181,15 @@ $envNames=@('BD_EXPLORER_RF_CONFIG_DIR','RUSTYFILES_STATE_API','RUSTYFILES_MULTI
 $old=@{};foreach($n in $envNames){$old[$n]=[Environment]::GetEnvironmentVariable($n,'Process')}
 $env:BD_EXPLORER_RF_CONFIG_DIR=$profile;$env:RUSTYFILES_STATE_API='1';Remove-Item Env:RUSTYFILES_MULTI_INSTANCE -ErrorAction SilentlyContinue
 $env:BD_QA_MENU_LOG=Join-Path $profile 'shell-delay.csv'
-$cls='HKCU:\Software\Classes';$registered=[Collections.Generic.List[string]]::new()
+# An already-elevated, disposable GitHub-hosted runner can ignore HKCU COM
+# registration entirely. Register only these unique QA classes for this job there.
+# Never request elevation or touch machine-wide settings on another computer.
+$principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+$isAdmin=$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$hosted=($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted')
+$cls=if($hosted -and $isAdmin){'HKLM:\Software\Classes'}else{'HKCU:\Software\Classes'}
+$proof.registration=[ordered]@{hive=$cls;already_admin=$isAdmin;github_hosted=$hosted;enable_lua=(Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name EnableLUA -ErrorAction SilentlyContinue);activation=[ordered]@{}}
+$registered=[Collections.Generic.List[string]]::new()
 try{
   $src=Join-Path $PSScriptRoot 'bd-rf-menu-delay-fixture.cpp';$dll=Join-Path $profile 'BDMenuLayoutFixture.dll'
   $vswhere=Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -194,10 +202,17 @@ try{
   $types=@(@{ext='.bdmenuready';prog='BDExplorerQA.MenuLayoutReady';guid='{23951756-4f5b-4dae-9de6-b8e5c0f0c570}'},@{ext='.bdmenuslow';prog='BDExplorerQA.MenuLayoutSlow';guid='{c92b7f13-36af-4ef1-b504-5cff73230a21}'})
   foreach($t in $types){
     $ext=Join-Path $cls $t.ext;$prog=Join-Path $cls $t.prog;$guid=Join-Path $cls "CLSID\$($t.guid)"
-    foreach($key in @($ext,$prog,$guid)){if(Test-Path $key){throw "Unexpected pre-existing QA key $key"}}
+    foreach($hive in @('HKCU:\Software\Classes','HKLM:\Software\Classes')){
+      foreach($relative in @($t.ext,$t.prog,"CLSID\$($t.guid)")){
+        $key=Join-Path $hive $relative
+        if(Test-Path -LiteralPath $key){throw "Unexpected pre-existing QA key $key"}
+      }
+    }
     $registered.Add($ext);$null=New-Item -Path $ext -Value $t.prog
     $registered.Add($prog);$null=New-Item -Path $prog -Force -Value 'BD layout QA only'
     $null=New-Item -Path (Join-Path $prog 'shell\open\command') -Force -Value 'cmd.exe /d /c exit 0'
+    $null=New-Item -Path (Join-Path $prog 'shell\BDQAStaticMarker\command') -Force -Value 'cmd.exe /d /c exit 0'
+    $null=Set-Item -LiteralPath (Join-Path $prog 'shell\BDQAStaticMarker') -Value 'BD QA static association marker'
     $null=New-Item -Path (Join-Path $prog 'shellex\ContextMenuHandlers\BDMenuLayoutFixture') -Force -Value $t.guid
     $registered.Add($guid);$null=New-Item -Path (Join-Path $guid 'InprocServer32') -Force -Value $dll
     $null=New-ItemProperty -LiteralPath (Join-Path $guid 'InprocServer32') -Name ThreadingModel -Value Apartment -Force
@@ -205,9 +220,26 @@ try{
   Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class ShellChange { [DllImport("shell32.dll")] public static extern void SHChangeNotify(Int32 ev,UInt32 flags,IntPtr a,IntPtr b); }
+public static class ShellChange {
+    [DllImport("shell32.dll")] public static extern void SHChangeNotify(Int32 ev,UInt32 flags,IntPtr a,IntPtr b);
+    [DllImport("ole32.dll")] static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, uint ctx, ref Guid iid, out IntPtr obj);
+    public static int ActivateContextMenu(Guid clsid) {
+        Guid iid = new Guid("000214E4-0000-0000-C000-000000000046");
+        IntPtr obj;
+        int hr = CoCreateInstance(ref clsid, IntPtr.Zero, 1, ref iid, out obj);
+        if (obj != IntPtr.Zero) Marshal.Release(obj);
+        return hr;
+    }
+}
 '@
   [ShellChange]::SHChangeNotify(0x08000000,0,[IntPtr]::Zero,[IntPtr]::Zero)
+  # Distinguish COM activation from the Shell choosing this file-specific handler.
+  # This process is separate from the tested application and does not query any menu.
+  foreach($t in $types){
+    $hr=[ShellChange]::ActivateContextMenu([guid]$t.guid)
+    $proof.registration.activation[$t.prog]=('0x{0:X8}' -f ([int]$hr))
+    Check "fixture-activation-$($t.prog)" ($hr -eq 0)
+  }
   $dir=(New-Item -ItemType Directory -Path (Join-Path $profile 'files')).FullName
   'one'|Set-Content -LiteralPath (Join-Path $dir '01-ready.bdmenuready')
   'two'|Set-Content -LiteralPath (Join-Path $dir '02-ready.bdmenuready')

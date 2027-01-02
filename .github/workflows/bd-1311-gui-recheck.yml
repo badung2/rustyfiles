@@ -29,7 +29,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if((git rev-parse 'HEAD^1')-cne'86335ca375f08238bad9959e5cc64d1b281a81bd'){throw 'Unexpected recheck parent'}
+          if((git rev-parse 'HEAD^1')-cne'889ccde7a922e26340447c9f1a5940f0dc83744e'){throw 'Unexpected recheck parent'}
           $allowed=@('.github/workflows/bd-1311-gui-recheck.yml','scripts/ci/bd-rf-public-updater-smoke.ps1','scripts/ci/bd-rf-menu-layout-smoke.ps1','scripts/ci/bd-rf-menu-delay-fixture.cpp')
           $changes=@(git diff --name-only 'HEAD^1' HEAD)
           if(@($changes|Where-Object {$_ -notin $allowed}).Count){throw "Unexpected product modification: $changes"}
