@@ -2461,18 +2461,47 @@ mod tests {
         assert!(t_plain.data != t_own.data, "the customised folder's thumbnail must keep its custom icon");
     }
 
-    /// The expanded branch's request must use a different Windows stock bitmap, not a file-list icon or a disk-cache entry.
+    /// The expanded branch must use Windows' SIID_FOLDEROPEN directly, not a per-path icon or disk cache.
+    /// Some Windows versions return identical artwork for the two stock IDs at a given size, so the oracle is
+    /// the OS's exact returned bitmap for each ID, not an assumption that every Windows version draws them differently.
     #[test]
-    fn native_open_folder_has_distinct_artwork_at_sidebar_sizes() {
+    fn native_open_and_closed_folder_match_the_requested_stock_ids_at_sidebar_sizes() {
+        use windows::Win32::UI::Shell::{
+            SHGSI_ICON, SHGSI_SMALLICON, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_FOLDER, SIID_FOLDEROPEN,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
+
+        // Request each documented ID explicitly, independent of the bool-to-ID selection in stock_folder_icon.
+        let native = |id, size| {
+            ensure_com();
+            let flags = if size <= 16 { SHGSI_ICON | SHGSI_SMALLICON } else { SHGSI_ICON };
+            let mut info = SHSTOCKICONINFO {
+                cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32,
+                ..Default::default()
+            };
+            unsafe { SHGetStockIconInfo(id, flags, &mut info) }.expect("Windows stock icon");
+            assert!(!info.hIcon.is_invalid());
+            let bitmap = crate::dock::icons::hicon_to_bgra(info.hIcon);
+            unsafe { let _ = DestroyIcon(info.hIcon); }
+            fit_to(bitmap.expect("visible native stock icon pixels"), size)
+        };
+
         for size in [16, 24, 32] {
             let request = Request::open_folder_icon(1, size);
+            assert!(request.open_folder);
+            assert_eq!(request.kind, Kind::Icon);
             assert!(request.path.as_os_str().is_empty());
             let open = make_or_read_with_cache(&request, |_, _, _, _| panic!("stock icon must not use the disk cache"))
                 .expect("Windows open-folder stock icon");
             let closed = stock_folder_icon(false, size).expect("Windows closed-folder stock icon");
-            assert_eq!((open.width, open.height), (size, size));
-            assert!(open.data.chunks_exact(4).any(|pixel| pixel[3] > 0));
-            assert!(open.data != closed.data, "Windows returned identical open and closed stock folder artwork at {size}px");
+            let expected_open = native(SIID_FOLDEROPEN, size);
+            let expected_closed = native(SIID_FOLDER, size);
+            for picture in [open.as_ref(), &closed] {
+                assert_eq!((picture.width, picture.height), (size, size));
+                assert!(picture.data.chunks_exact(4).any(|pixel| pixel[3] > 0));
+            }
+            assert_eq!(open.data, expected_open.data, "expanded folder must match SIID_FOLDEROPEN at {size}px");
+            assert_eq!(closed.data, expected_closed.data, "closed folder must match SIID_FOLDER at {size}px");
         }
     }
 
