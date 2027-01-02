@@ -213,7 +213,7 @@ pub struct SidebarTree {
     model: NavTree,
     section: DriveTreeSection,
     places: Entity<Places>,
-    /// The window's icons: a customised folder's own icon on its row.
+    /// The window's icons, shared with the file list.
     images: Entity<crate::image_cache::ImageCache>,
     /// The sidebar's scroll area: the tree is part of its content and scrolls with it.
     scroll: ScrollHandle,
@@ -454,6 +454,8 @@ impl SidebarTree {
         });
         // drives come and go: the roots follow the sidebar's own list of places
         let sub = cx.observe(&places, |t, _, cx| t.refresh_roots(cx));
+        // Icons are read off-thread; repaint the virtualised rows when their shared bitmap arrives.
+        let image_sub = cx.observe(&images, |_, _, cx| cx.notify());
         let theme_sub = cx.observe_global::<crate::settings::Settings>(|t, cx| t.refresh_roots(cx));
         let mut this = Self {
             model: NavTree::new(),
@@ -487,7 +489,7 @@ impl SidebarTree {
             wanted: HashSet::new(),
             tx,
             _rx_task: task,
-            _subs: vec![sub, theme_sub],
+            _subs: vec![sub, image_sub, theme_sub],
         };
         this.refresh_roots(cx);
         this
@@ -1093,6 +1095,15 @@ impl SidebarTree {
         let windows_folder = (windows_icons && root.is_none() && super::should_probe_sidebar_path(info.path)).then(|| {
             self.images.update(cx, |images, cx| images.tab_icon(info.path.to_path_buf(), icon_px as u32, cx))
         }).flatten();
+        // Ordinary tree folders use the file list's folder artwork irrespective of the separate
+        // Windows sidebar-icons switch. Keep the drive, custom folder, and pack pictures above.
+        let picture = folder_picture.or(root_drive_icon).or(windows_folder).or_else(|| {
+            if root.is_none() {
+                self.images.update(cx, |images, cx| images.sidebar_folder_icon_ui(icon_px as u32, cx))
+            } else {
+                None
+            }
+        });
         let windows_home = windows_icons && root == Some(RootKind::Profile);
         let icon_color = match root {
             Some(RootKind::Profile) => p.accent,
@@ -1184,7 +1195,7 @@ impl SidebarTree {
                     .relative()
                     .size(px(icon_px))
                     .flex_shrink_0()
-                    .child(match folder_picture.or(root_drive_icon).or(windows_folder) {
+                    .child(match picture {
                         // an animated pack icon plays only with an element id (scoped to this row's id)
                         Some(picture) if picture.frame_count() > 1 => img(picture).size(px(icon_px)).id("anim-icon").into_any_element(),
                         Some(picture) => img(picture).size(px(icon_px)).into_any_element(),

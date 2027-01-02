@@ -724,6 +724,27 @@ impl ImageCache {
         r
     }
 
+
+    /// The ordinary folder icon for a sidebar tree row, at its own logical size. Use the same local stand-in and
+    /// shared bitmap as a file-list row, not the actual folder path (network/WSL/cloud folders must not be probed
+    /// just to draw their ordinary icon). Custom and pack icons are resolved by the tree before this fallback.
+    pub fn sidebar_folder_icon_ui(&mut self, side: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let size = ui_px(side);
+        if let Some(f) = crate::themes::folder_icon_file(false) {
+            return self.theme_icon(f, size, cx);
+        }
+        self.plain_folder_icon(size, cx)
+    }
+
+    /// One shell bitmap per physical size, shared by all ordinary folders in both panes.
+    fn plain_folder_icon(&mut self, size: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let key = key_of(&[&"dir", &size]);
+        let r = self.lookup(key, || Request::new(key, rf_win::thumbs::stand_in(true, ""), size, Kind::Icon), false);
+        self.evict_over_budget();
+        self.release_evicted(cx);
+        r
+    }
+
     /// Shell (or theme-folder) icon, without any freedesktop-pack work.
     fn native_icon(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         let ext = crate::icons::icon_ext(e);
@@ -737,18 +758,19 @@ impl ImageCache {
         // extensionless file's icon, and theirs its (issue 1884). It gets a picture of its own.
         let printer = !e.is_dir() && rf_win::network::server_root(dir).is_some();
         let unique = (shell_own_picture(e) || printer) && !remote;
+        if e.is_dir() && !unique {
+            return self.plain_folder_icon(size, cx);
+        }
         let path = picture_path(dir, e, remote, unique);
         if !unique && !e.is_dir() {
             let r = self.type_icon("ext", ext, size, |key| Request::new(key, path, size, Kind::Icon));
             self.release_evicted(cx);
             return r;
         }
-        let key = if unique && e.is_dir() {
+        let key = if e.is_dir() {
             // (with the folder's time and attributes: an icon chosen later changes one of them, and the old picture is not kept)
             let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
             key_of(&[&"dirpath", &dir, &&*e.name, &e.modified_ms, &e.attrs, &size, &generation])
-        } else if e.is_dir() {
-            key_of(&[&"dir", &size])
         } else {
             // (with the file's time and F5's count: a shortcut given another icon kept the old picture through a refresh, issue 564;
             // changing the icon rewrites the .lnk, and F5 asks every such picture again)
@@ -1657,7 +1679,11 @@ mod tests {
         use rf_core::{Entry, EntryKind};
         let home = std::path::Path::new(r"C:\Users\a");
         let folder = Entry::new("Downloads", EntryKind::Dir, 0, 0, 0, 0);
-        assert_ne!(picture_path(home, &folder, false, false), home.join("Downloads"));
+        let shared = rf_win::thumbs::stand_in(true, "");
+        assert_eq!(picture_path(home, &folder, false, false), shared);
+        assert_eq!(picture_path(std::path::Path::new(r"\\wsl.localhost\Ubuntu"), &folder, false, false), shared);
+        assert_eq!(picture_path(std::path::Path::new("sftp://server/path"), &folder, true, false), shared);
+        assert_ne!(shared, home.join("Downloads"));
         assert_eq!(picture_path(home, &folder, false, true), home.join("Downloads"), "a picture of its own");
         let file = Entry::new("a.txt", EntryKind::File, 0, 0, 0, 0);
         assert_eq!(picture_path(home, &file, false, false), home.join("a.txt"));
