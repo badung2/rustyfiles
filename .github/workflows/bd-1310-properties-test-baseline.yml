@@ -1,0 +1,53 @@
+name: BD Explorer Properties test baseline
+on:
+  push:
+    branches:
+      - bd-1310-properties-test-baseline-20270102
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gui_baseline:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      BD_EXPLORER_EMBEDDED_ARGUS_SHA256: acfcf571e1da961195899e1816795ba0d4982ff597c4c70c19d18fb6de042ad3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: '18445714000'
+          run-id: '53249901309'
+          github-token: '${{ github.token }}'
+          repository: badung2/rustyfiles
+          path: retained
+          merge-multiple: true
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Install exact pre-Properties Windows build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $item=@(Get-ChildItem retained -Recurse -File -Filter '*.zip')
+          if($item.Count-ne1 -or $item[0].Length-ne209606888 -or (Get-FileHash $item[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()-cne'a477dd9f094494ba7cc26bb724dc9a7ca2ce4e9fa2746e7cef82fe6d09927e4a'){throw 'Baseline archive bytes differ'}
+          Expand-Archive -LiteralPath $item[0].FullName -DestinationPath deliverable
+          ./scripts/ci/bd-rf-1310-smoke.ps1 -Scenario fresh
+      - name: Check that the test reaches the actual popup before rejecting the old last row
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $target=Join-Path $env:LOCALAPPDATA 'bd-explorer-rf'
+          $out=(New-Item -ItemType Directory -Path properties-proof -Force).FullName
+          & pwsh -NoProfile -File scripts/ci/bd-rf-properties-smoke.ps1 -Target $target -Fixture $env:RUNNER_TEMP -OutputDirectory $out
+          $exit=$LASTEXITCODE
+          $proof=Get-Content (Join-Path $out 'properties-menu-proof.json') -Raw|ConvertFrom-Json -AsHashtable
+          if(!$exit -or !$proof.checks['file-first-native-popup'] -or $proof.checks['file-first-last-row-opened-properties']-ne$false){throw 'The baseline did not fail at the intended last-row action'}
+          Write-Host 'Expected baseline failure: the real popup opened and its old last row did not invoke Properties.'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: bd-1310-properties-control-proof
+          path: properties-proof/
+          retention-days: 7
