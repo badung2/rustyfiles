@@ -10094,6 +10094,15 @@ impl Workspace {
                 .children(label.map(|l| div().whitespace_nowrap().child(l)))
                 // (Explorer's "See more" has no arrow, issue 229; nor with Windows' pictures in the other look, issue 403)
                 .when(!(windows_icons && id == "cb-more"), |d| d.child(div().text_color(p.text_secondary).child(toolbar_icon(L::ChevronDown))))
+                // Only the New button warms its exact folder's template list. Merely rendering the toolbar does no shell work.
+                .when(cfg!(windows) && enabled && id == "cb-new", |d| d.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    #[cfg(windows)]
+                    if *hovered {
+                        this.active_tab().clone().update(cx, |v, cx| v.prewarm_bar_new(cx));
+                    }
+                    #[cfg(not(windows))]
+                    let _ = (this, hovered, cx);
+                })))
                 .when(enabled, |d| {
                     d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)).on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
                         let menu = which(this, cx);

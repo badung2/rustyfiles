@@ -176,6 +176,12 @@ static FOLDER_ICON_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomic
 /// Changes when the icons kept per file type are to be asked for again ([`follow_default_apps`]).
 static TYPE_ICON_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// The same Shell association notice invalidates cached New menu template data.
+#[cfg(windows)]
+pub(crate) fn association_generation() -> u32 {
+    TYPE_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The key of the icon all files of a type share. `slot`: which of the places that ask for one.
 fn type_icon_key(slot: &str, ext: &str, size: impl Hash, generation: u32) -> u64 {
     key_of(&[&slot, &ext, &size, &generation])
